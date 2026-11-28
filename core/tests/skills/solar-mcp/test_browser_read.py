@@ -25,12 +25,16 @@ class FakeBrowser:
 
     def __init__(self, reads, navigation=None, tabs=(), redirect_to=None, navigate_error=None,
                  stream=False, drip=False, close_failures=0, late_requests=(), garbage=False,
-                 navigate_delay_evaluates=0):
+                 navigate_delay_evaluates=0, location_on_attach=None, land_url=None):
         self.reads = list(reads)
         self.redirect_to, self.navigate_error = redirect_to, navigate_error
         self.stream, self.drip, self.garbage = stream, drip, garbage
         self.close_failures, self.late_requests = close_failures, list(late_requests)
         self.navigate_delay_evaluates = navigate_delay_evaluates
+        # Live location after socket connect may differ from /json/list (attach race).
+        self.location_on_attach = dict(location_on_attach or {})
+        # After Page.navigate commits, land on this URL (same-origin redirect) when set.
+        self.land_url = land_url
         self.late_sent = False
         # document requests the "browser" makes after Page.navigate (redirects, frames)
         self.navigation = list(navigation or [ENTRY["url"]])
@@ -38,6 +42,8 @@ class FakeBrowser:
         self.navigated, self.closed, self.methods, self.decisions = [], [], [], []
         self.methods_by_target = []   # (target id, method) so multi-tab tests name the socket
         self.urls = {}                # current page URL per target (updated on navigate)
+        self.script_runs = 0          # evaluates that invoked the owner's script (not gated)
+        self.suppressed_scripts = 0   # wrapper leave_href gate: data null, script not run
         self._pending_nav = {}
         self._delay_left = {}
         self.created = False    # the read's own tab exists only after /json/new
@@ -153,11 +159,12 @@ class FakeBrowser:
                 self.navigated.append(nav_url)
                 if self.navigate_error:
                     result = {"errorText": self.navigate_error}
+                land = self.land_url if (self.land_url and nav_url != "about:blank") else nav_url
                 if self.navigate_delay_evaluates > 0 and nav_url != "about:blank":
-                    self._pending_nav[target_id] = nav_url
+                    self._pending_nav[target_id] = land
                     self._delay_left[target_id] = self.navigate_delay_evaluates
                 else:
-                    self._set_url(target_id, nav_url)
+                    self._set_url(target_id, land)
                 for number, url in enumerate(["about:blank"] if nav_url == "about:blank"
                                              else self.navigation):
                     self._send(sock, {"method": "Fetch.requestPaused", "params": {
@@ -165,22 +172,42 @@ class FakeBrowser:
             if message["method"] in ("Fetch.continueRequest", "Fetch.failRequest"):
                 self.decisions.append((message["method"], message["params"]["requestId"]))
             if message["method"] == "Runtime.evaluate":
-                value = self.reads.pop(0) if len(self.reads) > 1 else self.reads[0]
-                value = dict(value)
-                if "href" not in value:
-                    value["href"] = self.urls.get(target_id, ENTRY["url"])
-                # Commit a delayed navigation only after this evaluate still saw the old href.
-                if target_id in self._delay_left and self._delay_left[target_id] > 0:
-                    self._delay_left[target_id] -= 1
-                    if self._delay_left[target_id] == 0:
-                        self._set_url(target_id, self._pending_nav.pop(target_id))
+                expr = (message.get("params") or {}).get("expression") or ""
+                if expr.strip() == browser_read._LOCATION_PROBE:
+                    override = self.location_on_attach.get(target_id)
+                    if override is not None:
+                        value = dict(override)
+                    else:
+                        href = self.urls.get(target_id, "about:blank")
+                        value = {"origin": browser_read._origin_of(href), "href": href}
+                else:
+                    href = self.urls.get(target_id, ENTRY["url"])
+                    leave = _leave_href_from_expression(expr)
+                    if leave is not None and browser_read._same_page(href, leave):
+                        self.suppressed_scripts += 1
+                        value = {"origin": browser_read._origin_of(href) if href not in (
+                            "about:blank", "") else "null", "href": href, "data": None}
+                    else:
+                        self.script_runs += 1
+                        value = self.reads.pop(0) if len(self.reads) > 1 else self.reads[0]
+                        value = dict(value)
+                        if "href" not in value:
+                            value["href"] = href
+                    # Commit a delayed navigation only after this evaluate still saw the old href.
+                    if target_id in self._delay_left and self._delay_left[target_id] > 0:
+                        self._delay_left[target_id] -= 1
+                        if self._delay_left[target_id] == 0:
+                            self._set_url(target_id, self._pending_nav.pop(target_id))
                 result = {"result": {"value": value}}
             self._send(sock, {"id": message["id"], "result": result})
             if message["method"] == "Runtime.evaluate" and not self.late_sent:
-                self.late_sent = True
-                for number, url in enumerate(self.late_requests):   # requests that arrive between reads
-                    self._send(sock, {"method": "Fetch.requestPaused", "params": {
-                        "requestId": f"late{number}", "resourceType": "Document", "request": {"url": url}}})
+                expr = (message.get("params") or {}).get("expression") or ""
+                if expr.strip() != browser_read._LOCATION_PROBE:
+                    self.late_sent = True
+                    for number, url in enumerate(self.late_requests):   # requests that arrive between reads
+                        self._send(sock, {"method": "Fetch.requestPaused", "params": {
+                            "requestId": f"late{number}", "resourceType": "Document",
+                            "request": {"url": url}}})
 
     @staticmethod
     def _send_text(sock, text):
@@ -209,6 +236,25 @@ ORIGIN = "https://app.example.test"
 FIELDS = {"status": {"type": "string", "enum": ["active"]}, "visible_chats": {"type": "integer"}}
 ENTRY = dict(name="sample", origin=ORIGIN, url=ORIGIN + "/", script="() => ({})", fields=FIELDS,
              refusals=["session_expired"])
+
+
+def _leave_href_from_expression(expression: str):
+    """The leave_href JSON value embedded by read_expression, or None when unrestricted."""
+    # After substitution the placeholder is gone; the second pageKey(...) holds the leave literal.
+    if "__LEAVE_HREF__" in expression:
+        return None
+    needle = "pageKey("
+    first = expression.find(needle)
+    if first < 0:
+        return None
+    second = expression.find(needle, first + len(needle))
+    if second < 0:
+        return None
+    try:
+        value, _ = json.JSONDecoder().raw_decode(expression, second + len(needle))
+    except ValueError:
+        return None
+    return value if isinstance(value, str) else None
 
 
 def page(origin=ORIGIN, data=None, href=None):
@@ -375,6 +421,10 @@ def test_the_wrapper_checks_the_origin_before_the_script_runs():
     # the script is substituted last: its own text is never rescanned for placeholders
     tricky = browser_read.read_expression(ORIGIN, "() => '__ORIGIN__'")
     assert tricky.count("'__ORIGIN__'") == 1
+    # leave_href is compared before the script body is invoked
+    gated = browser_read.read_expression(ORIGIN, "() => ({marker: 1})", leave_href=ORIGIN + "/chats")
+    assert gated.index("pageKey") < gated.index("marker")
+    assert json.dumps(ORIGIN + "/chats") in gated
 
 
 def test_same_page_normalizes_empty_path_and_ignores_fragment():
@@ -382,6 +432,9 @@ def test_same_page_normalizes_empty_path_and_ignores_fragment():
     assert browser_read._same_page(ORIGIN + "/", ORIGIN + "/#section")
     assert not browser_read._same_page(ORIGIN + "/", ORIGIN + "/?filter=unread")
     assert not browser_read._same_page(ORIGIN + "/a", ORIGIN + "/b")
+    # Chrome collapses . and .. in location.href; comparison matches without rewriting navigate
+    assert browser_read._same_page(ORIGIN + "/a/../b", ORIGIN + "/b")
+    assert browser_read._same_page(ORIGIN + "/a/./c", ORIGIN + "/a/c")
 
 
 def test_unavailable_browser_is_distinct(monkeypatch):
@@ -475,18 +528,59 @@ def test_a_reused_tab_redirect_outside_the_origin_is_denied_without_closing_or_f
     assert "Fetch.enable" not in fake.methods
 
 
-def test_settlement_ignores_ready_answers_from_the_previous_page_after_navigate(endpoint):
-    # Two evaluates still report the old href; only then does the fake commit the navigation.
-    fake = endpoint([ready(1), ready(1), ready(9), ready(9), ready(9)], navigate_delay_evaluates=2)
+def test_settlement_does_not_run_the_script_on_the_previous_page_after_navigate(endpoint):
+    # At least STABLE_POLLS identical old-page polls must be suppressed; two would pass without a gate.
+    delay = browser_read._STABLE_POLLS
+    fake = endpoint([ready(9), ready(9), ready(9)], navigate_delay_evaluates=delay)
     user_tab(fake, path="/chats")
     assert read()["data"]["visible_chats"] == 9
     assert fake.navigated == [ENTRY["url"]]
     assert fake.urls.get("user-1") == ENTRY["url"]
+    assert fake.suppressed_scripts >= delay
+    assert fake.script_runs == browser_read._STABLE_POLLS
+
+
+def test_a_reused_tab_that_left_the_origin_before_attach_is_denied_without_navigating(endpoint):
+    # /json/list still shows the origin; the live probe after connect sees the user moved away.
+    fake = endpoint([ready(1)], location_on_attach={
+        "user-1": {"origin": "https://elsewhere.example.test",
+                   "href": "https://elsewhere.example.test/"}})
+    user_tab(fake, path="/chats")
+    assert error_code(read) == "browser_scope_denied"
+    assert fake.navigated == []
+    assert fake.closed == [] and not fake.created
+    assert fake.script_runs == 0
+
+
+def test_own_tab_same_origin_redirect_can_report_a_registered_refusal(endpoint):
+    fake = endpoint([refused()], land_url=ORIGIN + "/login")
+    assert error_code(read) == "browser_read_refused"
+    assert fake.navigated == [ENTRY["url"]]
+    assert fake.urls.get("tab-1") == ORIGIN + "/login"
+    assert fake.closed == ["tab-1"]
+
+
+def test_reused_tab_same_origin_redirect_can_report_a_registered_refusal(endpoint):
+    fake = endpoint([refused()], land_url=ORIGIN + "/login")
+    user_tab(fake, path="/chats")
+    assert error_code(read) == "browser_read_refused"
+    assert fake.navigated == [ENTRY["url"]]
+    assert fake.urls.get("user-1") == ORIGIN + "/login"
+    assert fake.closed == [] and not fake.created
+
+
+def test_chrome_normalized_registered_url_is_already_on_page_without_rewriting_navigate(endpoint):
+    """Registry may hold /a/../b while Chrome shows /b; compare equal, keep the registered string."""
+    fake = endpoint([ready(2)])
+    user_tab(fake, path="/b")
+    entry = dict(ENTRY, url=ORIGIN + "/a/../b")
+    assert browser_read.scoped_read(entry, deadline=3.0, poll=0)["data"]["visible_chats"] == 2
+    assert fake.navigated == [] and "Page.navigate" not in fake.methods
 
 
 def test_a_reused_tab_is_not_closed_when_the_read_fails(endpoint):
     fake = endpoint([refused()])
-    user_tab(fake)
+    user_tab(fake, path="/")
     assert error_code(read) == "browser_read_refused"
     assert fake.closed == [] and not fake.created
 
@@ -547,9 +641,11 @@ def test_a_failure_listing_the_open_tabs_is_unavailable_and_opens_nothing(endpoi
 
 
 def test_a_reused_tab_that_has_left_the_origin_is_denied_and_left_alone(endpoint):
+    # Listed on /chats: Solar navigates to the registered URL, then the page is elsewhere.
     fake = endpoint([page(origin="https://elsewhere.example.test", data=None)])
     user_tab(fake)
     assert error_code(read) == "browser_scope_denied"
+    assert fake.navigated == [ENTRY["url"]]
     assert fake.closed == [] and not fake.created
 
 
@@ -791,6 +887,26 @@ def test_the_wrapper_never_runs_the_script_on_another_origin(tmp_path, served):
     got = run_expression(browser_read.read_expression(ORIGIN, SAMPLE_SCRIPT), dom, tmp_path, served)
     # Wrong origin: script must not run (data null). href is still reported for settlement.
     assert got == {"origin": served, "href": f"{served}/p.html", "data": None}
+
+
+@pytest.mark.serial  # Keep real Chrome tests separate from parallel pytest workers.
+@pytest.mark.skipif(not CHROME, reason="Chrome not installed")
+def test_the_wrapper_never_runs_the_script_while_still_on_the_leave_href(tmp_path, served):
+    dom = '<div id="list"><div role="listitem"><span title="A">A</span></div></div>'
+    here = f"{served}/p.html"
+    got = run_expression(browser_read.read_expression(served, SAMPLE_SCRIPT, leave_href=here),
+                         dom, tmp_path, served)
+    assert got["origin"] == served and got["data"] is None
+
+
+@pytest.mark.serial  # Keep real Chrome tests separate from parallel pytest workers.
+@pytest.mark.skipif(not CHROME, reason="Chrome not installed")
+def test_the_wrapper_runs_after_leaving_the_pre_navigate_page(tmp_path, served):
+    dom = '<div id="list"><div role="listitem"><span title="A">A</span></div></div>'
+    got = run_expression(
+        browser_read.read_expression(served, SAMPLE_SCRIPT, leave_href=f"{served}/other"),
+        dom, tmp_path, served)
+    assert got["origin"] == served and got["data"] == {"ready": True, "visible_chats": 1}
 
 
 def test_a_blocked_frame_before_the_page_is_ready_is_not_a_denial(endpoint):

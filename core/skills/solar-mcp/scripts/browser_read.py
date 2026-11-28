@@ -12,21 +12,28 @@ depend on the first (a reused tab has only the second):
    anything outside the registered origin (including redirects and frames) is refused
    before it loads.
 2. The read. The wrapper checks `location.origin` before it runs the script, so a page
-   on any other origin returns nothing but its origin.
+   on any other origin returns nothing but its origin. After a Solar-started navigate it
+   also refuses to invoke the script while `location.href` is still the pre-navigate page,
+   so a pending document cannot run the owner's function; once the document has changed,
+   any path on the registered origin may run it (same-origin redirects such as `/login`
+   stay readable for registered refusals).
 
-The script's answer is never passed through as it is: only the declared fields, with their
-declared types, leave this module. A script that changed since it was registered is refused.
+Only the declared fields, with their declared types, leave this module. A script that
+changed since it was registered is refused.
 
 The browser is the shared Solar runtime (`solar-browser`): started and stopped
 through `ensure_browser.sh`, never launched here. A tab this module opens is closed (before
 the debugging socket is dropped) afterwards. When exactly one page tab of the registered
 origin is already open, the read attaches to it (no request interception: only the wrapper's
-origin check applies), takes it to the registered page only when it is on another one, and
-never closes it; none or several mean a tab of its own, opened and closed here. A reused-tab
-navigation is not intercepted: a redirect that leaves the origin is reported as
+checks apply), probes the live location after the socket connects (not the earlier
+`/json/list` snapshot), takes it to the registered page only when it is on another one,
+and never closes it; none or several mean a tab of its own, opened and closed here. A
+reused-tab navigation is not intercepted: a redirect that leaves the origin is reported as
 `browser_scope_denied` and is not undone; Solar never auto-accepts `beforeunload` or other
-dialogs. Settlement requires the page URL (fragment ignored; empty path equals `/`) to match
-the registered URL before identical script answers may count. Reads are serialized with a
+dialogs. Page identity for reuse compares URLs the way the browser normalizes them
+(fragment ignored; empty path equals `/`; `.` / `..` collapsed) without rewriting the
+registered string passed to `Page.navigate`. Settlement counts identical script answers on
+the registered origin once the script has been allowed to run. Reads are serialized with a
 file lock under one absolute deadline that reserves time for cleanup; a browser this read
 started is stopped only when no other tab is left in it.
 """
@@ -38,6 +45,7 @@ import hashlib
 import http.client
 import json
 import os
+import posixpath
 import re
 import socket
 import struct
@@ -56,20 +64,40 @@ _NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,79}")
 _MAX_SCRIPT = 32 * 1024
 _MAX_FIELDS = 16
 
+# Live location after the debugging socket connects (reused-tab race check). Distinct from
+# the read wrapper so a fake endpoint can answer it without consuming scripted reads.
+_LOCATION_PROBE = "({origin: location.origin, href: location.href})"
+
 # The wrapper. The script is the owner's pinned function expression; it only runs once the
-# page is on the registered origin. `__SCRIPT__` is substituted last so its text is never rescanned.
+# page is on the registered origin, and not while a Solar navigate is still showing the
+# previous document (`__LEAVE_HREF__`). `__SCRIPT__` is substituted last so its text is never
+# rescanned.
 _WRAPPER = r"""(() => {
   const origin = location.origin;
   const href = location.href;
+  const pageKey = (u) => {
+    try {
+      const x = new URL(u);
+      x.hash = '';
+      if (!x.pathname) { x.pathname = '/'; }
+      return x.origin + x.pathname + x.search;
+    } catch (e) { return u; }
+  };
   if (origin !== __ORIGIN__) { return {origin: origin, href: href, data: null}; }
+  if (__LEAVE_HREF__ !== null && pageKey(href) === pageKey(__LEAVE_HREF__)) {
+    return {origin: origin, href: href, data: null};
+  }
   const read = (__SCRIPT__
   );
   return {origin: origin, href: href, data: read()};
 })()"""
 
 
-def read_expression(origin: str, script: str) -> str:
-    return _WRAPPER.replace("__ORIGIN__", json.dumps(origin)).replace("__SCRIPT__", script)
+def read_expression(origin: str, script: str, leave_href: str | None = None) -> str:
+    return (_WRAPPER
+            .replace("__ORIGIN__", json.dumps(origin))
+            .replace("__LEAVE_HREF__", json.dumps(leave_href))
+            .replace("__SCRIPT__", script))
 
 
 _SCRIPTS = Path(__file__).resolve().parents[2] / "solar-browser" / "scripts"
@@ -202,17 +230,39 @@ def _origin_of(url: str) -> str:
     return f"{parts.scheme}://{parts.netloc}" if parts.scheme and parts.netloc else url
 
 
-def _same_page(left: str, right: str) -> bool:
-    """Whether two URLs name the same page for reuse and settlement.
+def _page_identity(url: str) -> tuple:
+    """Browser-facing page key for reuse decisions (not for rewriting navigate targets).
 
-    Fragments are ignored. An empty path and `/` compare equal. The registered URL
-    string passed to `Page.navigate` is never rewritten; this only compares.
+    Fragments are ignored. An empty path and `/` compare equal. `.` and `..` segments are
+    collapsed the way Chrome normalizes `location.href`. Host/port casing beyond what
+    `prepare()` already requires is left alone: registrations must already be a bare
+    https origin matching the page URL's netloc.
     """
-    def identity(url: str) -> tuple:
-        parts = urlsplit(urldefrag(url or "").url)
-        return (parts.scheme, parts.netloc, parts.path or "/", parts.query)
+    parts = urlsplit(urldefrag(url or "").url)
+    raw_path = parts.path or "/"
+    norm = posixpath.normpath(raw_path)
+    if not norm.startswith("/"):
+        norm = "/" + norm
+    if raw_path.endswith("/") and norm != "/":
+        norm += "/"
+    return (parts.scheme, parts.netloc, norm, parts.query)
 
-    return identity(left) == identity(right)
+
+def _same_page(left: str, right: str) -> bool:
+    """Whether two URLs name the same page for reuse (navigate-or-not)."""
+    return _page_identity(left) == _page_identity(right)
+
+
+def _current_location(page: "_Page", until: float) -> dict:
+    """Origin and href of the connected target, read live over CDP."""
+    answer = page.call("Runtime.evaluate", {
+        "expression": _LOCATION_PROBE, "returnByValue": True, "awaitPromise": False}, until=until)
+    value = (answer.get("result") or {}).get("value")
+    if not isinstance(value, dict):
+        raise OperationError("browser_read_failed", "The page location could not be read")
+    origin = value.get("origin") if isinstance(value.get("origin"), str) else ""
+    href = value.get("href") if isinstance(value.get("href"), str) else ""
+    return {"origin": origin, "href": href}
 
 
 class _Page:
@@ -632,7 +682,7 @@ def scoped_read(entry: dict, deadline: float = _READ_DEADLINE, poll: float = _PO
     `deadline` is absolute for the whole call and includes the cleanup; `poll` exists for tests.
     The operation passes nothing.
     """
-    origin, expression = entry["origin"], read_expression(entry["origin"], entry["script"])
+    origin = entry["origin"]
     begun = time.monotonic()
     limit = begun + deadline - min(_CLEANUP_SECONDS, deadline * 0.25)    # the work; the rest is cleanup
     remaining = lambda: limit - time.monotonic()  # noqa: E731
@@ -666,15 +716,21 @@ def scoped_read(entry: dict, deadline: float = _READ_DEADLINE, poll: float = _PO
                                  "The tab of the origin could not be attached" if reused
                                  else "The browser did not open a tab") from None
         page = _Page(_Socket(url, min(10.0, max(remaining(), 0.5))), origin)
-        if reused and not _same_page(existing[0].get("url") or "", entry["url"]):
-            # The read has a page of its own (the registered URL) and the reused tab is somewhere else
-            # on the origin: bring it there, or the script would wait for a page that never comes.
-            # The target is the owner's registered URL as registered (not rewritten); no interception
-            # on a tab that is not ours, so the wrapper's origin check still guards what runs.
-            # Dialogs (beforeunload, etc.) are not auto-accepted: a stuck navigate fails at the deadline.
-            navigated = page.call("Page.navigate", {"url": entry["url"]}, until=limit)
-            if navigated.get("errorText"):
-                raise OperationError("browser_read_failed", "The page could not be loaded")
+        leave_href = None
+        if reused:
+            # /json/list can be stale: the live location after connect decides scope and navigate.
+            live = _current_location(page, limit)
+            if live["origin"] != origin:
+                raise _denied()
+            if not _same_page(live["href"], entry["url"]):
+                # Bring the reused tab to the registered URL as registered (not rewritten).
+                # No interception on a tab that is not ours. Dialogs are not auto-accepted.
+                # leave_href blocks the script on the previous document until the page changes
+                # (registered URL or a same-origin redirect such as /login).
+                leave_href = live["href"]
+                navigated = page.call("Page.navigate", {"url": entry["url"]}, until=limit)
+                if navigated.get("errorText"):
+                    raise OperationError("browser_read_failed", "The page could not be loaded")
         if not reused:
             page.call("Page.enable", until=limit)
             page.call("Fetch.enable", {"patterns": [{"urlPattern": "*", "resourceType": "Document",
@@ -684,6 +740,7 @@ def scoped_read(entry: dict, deadline: float = _READ_DEADLINE, poll: float = _PO
                 if page.denied:
                     raise _denied()
                 raise OperationError("browser_read_failed", "The page could not be loaded")
+        expression = read_expression(origin, entry["script"], leave_href=leave_href)
         last, stable, reached = None, 0, False
         while remaining() > 0:
             page.pump(min(poll, max(remaining(), 0)), limit)   # still deciding paused requests
@@ -703,14 +760,11 @@ def scoped_read(entry: dict, deadline: float = _READ_DEADLINE, poll: float = _PO
             if seen != origin:
                 raise OperationError("browser_scope_denied",
                                      "The page left the registered origin; nothing was read")
-            # Do not count answers from the previous page after a navigate: require the registered URL.
-            if not _same_page(value.get("href") if isinstance(value.get("href"), str) else "",
-                              entry["url"]):
-                last, stable = None, 0
-                continue
             data = value.get("data")
+            # Wrapper returns data:null while still on the pre-navigate page or off-origin;
+            # same-origin redirects after the document changes are allowed to settle.
             if not isinstance(data, dict) or data.get("ready") is not True:
-                last, stable = None, 0     # still loading
+                last, stable = None, 0     # still loading, or script not invoked yet
                 continue
             refused = data.get("refused")
             if refused is not None:
