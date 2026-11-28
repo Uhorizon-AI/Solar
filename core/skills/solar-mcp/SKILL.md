@@ -229,33 +229,38 @@ Outside, and said plainly rather than disguised:
   origins in two places (the navigation and the wrapper) in the tab it opens, and lets
   out only declared fields (strings from a closed list), but it does not verify that the
   script only reads. In a tab that was already open and is reused, only the wrapper
-  gates the script (origin, and after a Solar navigate the pre-navigate page); nothing
-  intercepts requests there. The live location is read after the debugging socket
-  connects: if the tab has left the registered origin, the read reports
-  `browser_scope_denied` and does not send `Page.navigate`. When that single tab is on
-  another page of the origin, `browser.read` issues `Page.navigate` to the owner's
-  registered URL string (not rewritten, not the caller's) and leaves the tab open
-  afterwards; empty path and `/` compare equal for that decision, `.` / `..` are
-  collapsed as in the browser, and a fragment alone does not count as another page.
-  A navigate Solar starts can itself redirect off-origin (for example an SSO bounce):
-  the read then reports `browser_scope_denied` and does not undo the move. A
-  same-origin redirect (for example to `/login`) is allowed to run the script so a
-  registered refusal can settle. Solar never auto-accepts `beforeunload` or other
-  JavaScript dialogs; a navigate blocked by one fails at the deadline (or the browser
-  may discard a draft) without Solar clicking through. The wrapper does not invoke the
-  script while the pre-navigate document is still showing, so a ready answer from that
-  page cannot settle the read; once the document has changed, settlement counts three
-  identical script answers on the registered origin. The script runs in the user's live
-  session and can leave that tab on another page after the read. The read reports
+  gates the script (origin, and after a Solar navigate the marked pre-navigate
+  document); nothing intercepts requests there. The live location is read after the
+  debugging socket connects: if the tab has left the registered origin, the read reports
+  `browser_scope_denied` and does not send `Page.navigate`. That check and
+  `Page.navigate` are not one atomic step—if the user moves the tab in the interval
+  between them, navigate can still be sent. When that single tab is on another page of
+  the origin, `browser.read` stamps the current document, issues `Page.navigate` to the
+  owner's registered URL string (not rewritten, not the caller's) and leaves the tab open
+  afterwards; empty path and `/` compare equal for that decision, Chrome pathname rules
+  apply (`.` / `..` including percent-encoded forms; empty segments from `//` kept), and
+  a fragment alone does not count as another page. A navigate Solar starts can itself
+  redirect off-origin (for example an SSO bounce): the read then reports
+  `browser_scope_denied` and does not undo the move. A same-origin redirect (for example
+  to `/login`, or back to the URL the tab had before navigate) is allowed to run the
+  script so a registered refusal can settle. Solar never auto-accepts `beforeunload` or
+  other JavaScript dialogs; a navigate blocked by one fails at the deadline (or the
+  browser may discard a draft) without Solar clicking through. The wrapper does not
+  invoke the script while the stamped pre-navigate document remains (a same-document URL
+  change such as `history.replaceState` does not clear the stamp), so a ready answer from
+  that page cannot settle the read; once the document has been replaced, settlement counts
+  three identical script answers on the registered origin. The script runs in the user's
+  live session and can leave that tab on another page after the read. The read reports
   `browser_scope_denied` only if a poll finds the page loaded on another origin; a move
   that starts after the last poll of the read (the third stable result ends it) goes
   unreported. It reports `browser_read_failed` if the read does not settle before the
   deadline, and it does not undo the move. The script is JavaScript running in the
   logged-in session: it runs on each poll where the wrapper allows it (registered origin,
-  and not the pre-navigate page after a Solar navigate), until three identical results
-  in a row settle the read (in the user's live session when the tab is reused), and it
-  can click, type or call `fetch` or `POST` to any origin, and the interception (only on
-  a tab Solar opened) sees document requests only, not other requests or websockets.
+  and not the stamped pre-navigate document after a Solar navigate), until three identical
+  results in a row settle the read (in the user's live session when the tab is reused),
+  and it can click, type or call `fetch` or `POST` to any origin, and the interception
+  (only on a tab Solar opened) sees document requests only, not other requests or
+  websockets.
   Review a script before registering its digest; a changed script stops running until it
   is registered again. Solar does not stop a process running as the user from using the
   browser's local debugging port, and it relies on Chrome to honour the paused-request

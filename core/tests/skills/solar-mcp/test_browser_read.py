@@ -25,7 +25,8 @@ class FakeBrowser:
 
     def __init__(self, reads, navigation=None, tabs=(), redirect_to=None, navigate_error=None,
                  stream=False, drip=False, close_failures=0, late_requests=(), garbage=False,
-                 navigate_delay_evaluates=0, location_on_attach=None, land_url=None):
+                 navigate_delay_evaluates=0, location_on_attach=None, land_url=None,
+                 spa_hijack_url=None):
         self.reads = list(reads)
         self.redirect_to, self.navigate_error = redirect_to, navigate_error
         self.stream, self.drip, self.garbage = stream, drip, garbage
@@ -35,6 +36,8 @@ class FakeBrowser:
         self.location_on_attach = dict(location_on_attach or {})
         # After Page.navigate commits, land on this URL (same-origin redirect) when set.
         self.land_url = land_url
+        # Same-document URL change while navigate is still pending (history.replaceState).
+        self.spa_hijack_url = spa_hijack_url
         self.late_sent = False
         # document requests the "browser" makes after Page.navigate (redirects, frames)
         self.navigation = list(navigation or [ENTRY["url"]])
@@ -42,8 +45,9 @@ class FakeBrowser:
         self.navigated, self.closed, self.methods, self.decisions = [], [], [], []
         self.methods_by_target = []   # (target id, method) so multi-tab tests name the socket
         self.urls = {}                # current page URL per target (updated on navigate)
+        self.leave_marks = {}         # target_id -> ephemeral leave mark on that document
         self.script_runs = 0          # evaluates that invoked the owner's script (not gated)
-        self.suppressed_scripts = 0   # wrapper leave_href gate: data null, script not run
+        self.suppressed_scripts = 0   # wrapper leave-mark gate: data null, script not run
         self._pending_nav = {}
         self._delay_left = {}
         self.created = False    # the read's own tab exists only after /json/new
@@ -101,8 +105,10 @@ class FakeBrowser:
             return True
         return False
 
-    def _set_url(self, target_id, url):
+    def _set_url(self, target_id, url, *, new_document=False):
         self.urls[target_id] = url
+        if new_document:
+            self.leave_marks.pop(target_id, None)
         for tab in self.tabs:
             if tab.get("id") == target_id:
                 tab["url"] = url
@@ -159,12 +165,16 @@ class FakeBrowser:
                 self.navigated.append(nav_url)
                 if self.navigate_error:
                     result = {"errorText": self.navigate_error}
-                land = self.land_url if (self.land_url and nav_url != "about:blank") else nav_url
-                if self.navigate_delay_evaluates > 0 and nav_url != "about:blank":
-                    self._pending_nav[target_id] = land
-                    self._delay_left[target_id] = self.navigate_delay_evaluates
                 else:
-                    self._set_url(target_id, land)
+                    land = self.land_url if (self.land_url and nav_url != "about:blank") else nav_url
+                    if self.navigate_delay_evaluates > 0 and nav_url != "about:blank":
+                        self._pending_nav[target_id] = land
+                        self._delay_left[target_id] = self.navigate_delay_evaluates
+                        if self.spa_hijack_url:
+                            # Same document, new URL (SPA): leave mark must stay.
+                            self._set_url(target_id, self.spa_hijack_url, new_document=False)
+                    else:
+                        self._set_url(target_id, land, new_document=nav_url != "about:blank")
                 for number, url in enumerate(["about:blank"] if nav_url == "about:blank"
                                              else self.navigation):
                     self._send(sock, {"method": "Fetch.requestPaused", "params": {
@@ -180,10 +190,13 @@ class FakeBrowser:
                     else:
                         href = self.urls.get(target_id, "about:blank")
                         value = {"origin": browser_read._origin_of(href), "href": href}
+                elif _leave_stamp_from_expression(expr) is not None:
+                    self.leave_marks[target_id] = _leave_stamp_from_expression(expr)
+                    value = None
                 else:
                     href = self.urls.get(target_id, ENTRY["url"])
-                    leave = _leave_href_from_expression(expr)
-                    if leave is not None and browser_read._same_page(href, leave):
+                    leave = _leave_mark_from_expression(expr)
+                    if leave is not None and self.leave_marks.get(target_id) == leave:
                         self.suppressed_scripts += 1
                         value = {"origin": browser_read._origin_of(href) if href not in (
                             "about:blank", "") else "null", "href": href, "data": None}
@@ -193,11 +206,12 @@ class FakeBrowser:
                         value = dict(value)
                         if "href" not in value:
                             value["href"] = href
-                    # Commit a delayed navigation only after this evaluate still saw the old href.
+                    # Commit a delayed navigation only after this evaluate still saw the old document.
                     if target_id in self._delay_left and self._delay_left[target_id] > 0:
                         self._delay_left[target_id] -= 1
                         if self._delay_left[target_id] == 0:
-                            self._set_url(target_id, self._pending_nav.pop(target_id))
+                            self._set_url(target_id, self._pending_nav.pop(target_id),
+                                          new_document=True)
                 result = {"result": {"value": value}}
             self._send(sock, {"id": message["id"], "result": result})
             if message["method"] == "Runtime.evaluate" and not self.late_sent:
@@ -238,20 +252,28 @@ ENTRY = dict(name="sample", origin=ORIGIN, url=ORIGIN + "/", script="() => ({})"
              refusals=["session_expired"])
 
 
-def _leave_href_from_expression(expression: str):
-    """The leave_href JSON value embedded by read_expression, or None when unrestricted."""
-    # After substitution the placeholder is gone; the second pageKey(...) holds the leave literal.
-    if "__LEAVE_HREF__" in expression:
+def _leave_mark_from_expression(expression: str):
+    """The leave-mark JSON value embedded by read_expression, or None when unrestricted."""
+    if "__LEAVE_MARK__" in expression or "Symbol.for('solar.browserRead.leave')" not in expression:
         return None
-    needle = "pageKey("
-    first = expression.find(needle)
-    if first < 0:
-        return None
-    second = expression.find(needle, first + len(needle))
-    if second < 0:
+    needle = "=== "
+    pos = expression.find(needle)
+    if pos < 0:
         return None
     try:
-        value, _ = json.JSONDecoder().raw_decode(expression, second + len(needle))
+        value, _ = json.JSONDecoder().raw_decode(expression, pos + len(needle))
+    except ValueError:
+        return None
+    return value if isinstance(value, str) else None
+
+
+def _leave_stamp_from_expression(expression: str):
+    """Mark value from `_mark_leave_document`, or None when this evaluate is something else."""
+    prefix = f"void (window[Symbol.for({json.dumps(browser_read._LEAVE_SYMBOL)})] = "
+    if not expression.startswith(prefix):
+        return None
+    try:
+        value, _ = json.JSONDecoder().raw_decode(expression, len(prefix))
     except ValueError:
         return None
     return value if isinstance(value, str) else None
@@ -421,10 +443,11 @@ def test_the_wrapper_checks_the_origin_before_the_script_runs():
     # the script is substituted last: its own text is never rescanned for placeholders
     tricky = browser_read.read_expression(ORIGIN, "() => '__ORIGIN__'")
     assert tricky.count("'__ORIGIN__'") == 1
-    # leave_href is compared before the script body is invoked
-    gated = browser_read.read_expression(ORIGIN, "() => ({marker: 1})", leave_href=ORIGIN + "/chats")
-    assert gated.index("pageKey") < gated.index("marker")
-    assert json.dumps(ORIGIN + "/chats") in gated
+    # leave mark is compared before the script body is invoked
+    gated = browser_read.read_expression(ORIGIN, "() => ({marker: 1})", leave_mark="tok")
+    assert "Symbol.for('solar.browserRead.leave')" in gated
+    assert gated.index("Symbol.for") < gated.index("marker")
+    assert json.dumps("tok") in gated
 
 
 def test_same_page_normalizes_empty_path_and_ignores_fragment():
@@ -435,6 +458,26 @@ def test_same_page_normalizes_empty_path_and_ignores_fragment():
     # Chrome collapses . and .. in location.href; comparison matches without rewriting navigate
     assert browser_read._same_page(ORIGIN + "/a/../b", ORIGIN + "/b")
     assert browser_read._same_page(ORIGIN + "/a/./c", ORIGIN + "/a/c")
+    # Chrome keeps empty path segments; posixpath.normpath would wrongly equate these
+    assert not browser_read._same_page(ORIGIN + "/a//b", ORIGIN + "/a/b")
+    # Chrome serializes /a/. as /a/, not /a
+    assert browser_read._same_page(ORIGIN + "/a/.", ORIGIN + "/a/")
+    assert not browser_read._same_page(ORIGIN + "/a/.", ORIGIN + "/a")
+    assert browser_read._same_page(ORIGIN + "/a/%2e", ORIGIN + "/a/")
+    assert browser_read._same_page(ORIGIN + "/a/%2e%2e/b", ORIGIN + "/b")
+
+
+def test_page_identity_matches_chrome_url_pathname():
+    """Python path keys must agree with Node/Chrome URL pathname for the same inputs."""
+    cases = ["/a//b", "/a/b", "/a/.", "/a/./", "/a", "/a/", "/a/../b", "/a/./c",
+             "/a/%2e", "/a/%2e%2e", "/a/%2E", "/a//", "/"]
+    script = (
+        "const p=process.argv[1]; const u=new URL('https://example.test'); u.pathname=p;"
+        "process.stdout.write(u.pathname);"
+    )
+    for path in cases:
+        node = subprocess.run(["node", "-e", script, path], capture_output=True, text=True, check=True)
+        assert browser_read._canonicalize_path(path) == node.stdout, path
 
 
 def test_unavailable_browser_is_distinct(monkeypatch):
@@ -538,6 +581,46 @@ def test_settlement_does_not_run_the_script_on_the_previous_page_after_navigate(
     assert fake.urls.get("user-1") == ENTRY["url"]
     assert fake.suppressed_scripts >= delay
     assert fake.script_runs == browser_read._STABLE_POLLS
+    assert "user-1" not in fake.leave_marks   # new document cleared the mark
+
+
+def test_spa_url_change_on_old_document_still_suppresses_script(endpoint):
+    """history.replaceState to the registered URL must not lift the leave mark (064d555 defect)."""
+    delay = browser_read._STABLE_POLLS
+    fake = endpoint([ready(9), ready(9), ready(9)], navigate_delay_evaluates=delay,
+                    spa_hijack_url=ENTRY["url"])
+    user_tab(fake, path="/chats")
+    assert read()["data"]["visible_chats"] == 9
+    assert fake.navigated == [ENTRY["url"]]
+    assert fake.suppressed_scripts >= delay
+    assert fake.script_runs == browser_read._STABLE_POLLS
+
+
+def test_redirect_back_to_previous_url_can_report_a_registered_refusal(endpoint):
+    """New document that lands on the pre-navigate URL must still run (064d555 leave_href defect)."""
+    fake = endpoint([refused()], land_url=ORIGIN + "/chats")
+    user_tab(fake, path="/chats")
+    assert error_code(read) == "browser_read_refused"
+    assert fake.navigated == [ENTRY["url"]]
+    assert fake.urls.get("user-1") == ORIGIN + "/chats"
+    assert fake.script_runs >= 1
+    assert fake.closed == [] and not fake.created
+
+
+def test_double_slash_path_is_another_page_and_navigates(endpoint):
+    fake = endpoint([ready(2)])
+    user_tab(fake, path="/a/b")
+    entry = dict(ENTRY, url=ORIGIN + "/a//b")
+    assert browser_read.scoped_read(entry, deadline=3.0, poll=0)["data"]["visible_chats"] == 2
+    assert fake.navigated == [ORIGIN + "/a//b"]
+
+
+def test_trailing_dot_segment_matches_directory_slash_without_rewriting(endpoint):
+    fake = endpoint([ready(2)])
+    user_tab(fake, path="/a/")
+    entry = dict(ENTRY, url=ORIGIN + "/a/.")
+    assert browser_read.scoped_read(entry, deadline=3.0, poll=0)["data"]["visible_chats"] == 2
+    assert fake.navigated == [] and "Page.navigate" not in fake.methods
 
 
 def test_a_reused_tab_that_left_the_origin_before_attach_is_denied_without_navigating(endpoint):
@@ -841,14 +924,28 @@ def served(tmp_path):
     server.shutdown()
 
 
-def run_expression(expression, dom, tmp_path, origin):
+def run_expression(expression, dom, tmp_path, origin, prelude=""):
     (tmp_path / "p.html").write_text(
-        f"<body>{dom}<script>document.title=JSON.stringify({expression})"
+        f"<body>{dom}<script>{prelude}\ndocument.title=JSON.stringify({expression})"
         f";document.body.setAttribute('data-r',document.title)</script></body>")
     out = subprocess.run([CHROME, "--headless", "--no-first-run", f"--user-data-dir={tmp_path/'u'}",
                           "--dump-dom", f"{origin}/p.html"], capture_output=True, text=True, timeout=30).stdout
     raw = out.split("data-r=\"", 1)[1].split("\">", 1)[0].replace("&quot;", '"')
     return json.loads(raw)
+
+
+def run_wrapper_in_node(expression, *, origin, href, prelude=""):
+    """Observable wrapper execution without Chrome (notserial): same leave-mark semantics."""
+    script = (
+        f"const location = {{ origin: {json.dumps(origin)}, href: {json.dumps(href)} }};\n"
+        f"const window = globalThis;\n"
+        f"{prelude}\n"
+        f"const got = {expression};\n"
+        f"process.stdout.write(JSON.stringify(got));\n"
+    )
+    done = subprocess.run(["node", "-e", script], capture_output=True, text=True, timeout=10)
+    assert done.returncode == 0, done.stderr
+    return json.loads(done.stdout)
 
 
 SAMPLE_SCRIPT = """() => {
@@ -889,25 +986,51 @@ def test_the_wrapper_never_runs_the_script_on_another_origin(tmp_path, served):
     assert got == {"origin": served, "href": f"{served}/p.html", "data": None}
 
 
+def test_wrapper_leave_mark_blocks_even_after_same_document_url_change():
+    """Observable (Node): replaceState-style href change must not invoke the script."""
+    mark = "leave-token"
+    expr = browser_read.read_expression(ORIGIN, "() => ({ready: true, visible_chats: 7})",
+                                        leave_mark=mark)
+    prelude = (
+        f"window[Symbol.for('solar.browserRead.leave')] = {json.dumps(mark)};"
+        f"location.href = {json.dumps(ORIGIN + '/')};"
+    )
+    got = run_wrapper_in_node(expr, origin=ORIGIN, href=ORIGIN + "/chats", prelude=prelude)
+    assert got == {"origin": ORIGIN, "href": ORIGIN + "/", "data": None}
+
+
+def test_wrapper_without_leave_mark_runs_even_on_previous_url():
+    """Observable (Node): a new document (no mark) may run at the pre-navigate URL."""
+    expr = browser_read.read_expression(ORIGIN, "() => ({ready: true, visible_chats: 3})",
+                                        leave_mark="stale-other-read")
+    got = run_wrapper_in_node(expr, origin=ORIGIN, href=ORIGIN + "/chats")
+    assert got["data"] == {"ready": True, "visible_chats": 3}
+
+
 @pytest.mark.serial  # Keep real Chrome tests separate from parallel pytest workers.
 @pytest.mark.skipif(not CHROME, reason="Chrome not installed")
-def test_the_wrapper_never_runs_the_script_while_still_on_the_leave_href(tmp_path, served):
+def test_the_wrapper_never_runs_the_script_while_the_leave_mark_is_present(tmp_path, served):
     dom = '<div id="list"><div role="listitem"><span title="A">A</span></div></div>'
-    here = f"{served}/p.html"
-    got = run_expression(browser_read.read_expression(served, SAMPLE_SCRIPT, leave_href=here),
-                         dom, tmp_path, served)
+    mark = "chrome-leave"
+    prelude = (
+        f"window[Symbol.for('solar.browserRead.leave')]={json.dumps(mark)};"
+        f"history.replaceState(null,'','/hijacked');"
+    )
+    got = run_expression(browser_read.read_expression(served, SAMPLE_SCRIPT, leave_mark=mark),
+                         dom, tmp_path, served, prelude=prelude)
     assert got["origin"] == served and got["data"] is None
+    assert got["href"].endswith("/hijacked")
 
 
 @pytest.mark.serial  # Keep real Chrome tests separate from parallel pytest workers.
 @pytest.mark.skipif(not CHROME, reason="Chrome not installed")
-def test_the_wrapper_runs_after_leaving_the_pre_navigate_page(tmp_path, served):
+def test_the_wrapper_runs_on_a_new_document_even_at_the_previous_url(tmp_path, served):
     dom = '<div id="list"><div role="listitem"><span title="A">A</span></div></div>'
+    # New load: no leave mark on this document, even though leave_mark is set in the expression.
     got = run_expression(
-        browser_read.read_expression(served, SAMPLE_SCRIPT, leave_href=f"{served}/other"),
+        browser_read.read_expression(served, SAMPLE_SCRIPT, leave_mark="only-old-doc"),
         dom, tmp_path, served)
     assert got["origin"] == served and got["data"] == {"ready": True, "visible_chats": 1}
-
 
 def test_a_blocked_frame_before_the_page_is_ready_is_not_a_denial(endpoint):
     endpoint([loading(), loading(), ready(3)],
