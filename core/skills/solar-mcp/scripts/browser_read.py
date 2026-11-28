@@ -102,6 +102,7 @@ def read_expression(origin: str, script: str, leave_mark: str | None = None) -> 
             .replace("__LEAVE_MARK__", json.dumps(leave_mark))
             .replace("__SCRIPT__", script))
 
+
 _SCRIPTS = Path(__file__).resolve().parents[2] / "solar-browser" / "scripts"
 _POLL_SECONDS = 1.0
 _READ_DEADLINE = 60.0     # the whole operation, cleanup included
@@ -300,8 +301,12 @@ def _current_location(page: "_Page", until: float) -> dict:
 def _mark_leave_document(page: "_Page", mark: str, until: float) -> None:
     """Stamp the current window so the wrapper can refuse the pre-navigate document only."""
     expression = f"void (window[Symbol.for({json.dumps(_LEAVE_SYMBOL)})] = {json.dumps(mark)})"
-    page.call("Runtime.evaluate", {
+    answer = page.call("Runtime.evaluate", {
         "expression": expression, "returnByValue": True, "awaitPromise": False}, until=until)
+    if answer.get("exceptionDetails"):
+        # No stamp, no gate: the script could run on the document being left. Stop before navigating.
+        raise OperationError("browser_read_failed", "The tab could not be prepared for the read")
+
 
 class _Page:
     def __init__(self, socket_: _Socket, allowed_origin: str):
@@ -760,7 +765,8 @@ def scoped_read(entry: dict, deadline: float = _READ_DEADLINE, poll: float = _PO
             # Not atomic with Page.navigate: a user move between probe and navigate can still race.
             live = _current_location(page, limit)
             if live["origin"] != origin:
-                raise _denied()
+                raise OperationError("browser_scope_denied",
+                                     "The tab is no longer on the registered origin; nothing was read")
             if not _same_page(live["href"], entry["url"]):
                 # Bring the reused tab to the registered URL as registered (not rewritten).
                 # No interception on a tab that is not ours. Dialogs are not auto-accepted.

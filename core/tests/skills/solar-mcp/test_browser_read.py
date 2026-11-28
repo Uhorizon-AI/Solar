@@ -48,6 +48,7 @@ class FakeBrowser:
         self.leave_marks = {}         # target_id -> ephemeral leave mark on that document
         self.script_runs = 0          # evaluates that invoked the owner's script (not gated)
         self.suppressed_scripts = 0   # wrapper leave-mark gate: data null, script not run
+        self.stamp_fails = False      # the leave stamp evaluates with a JS exception
         self._pending_nav = {}
         self._delay_left = {}
         self.created = False    # the read's own tab exists only after /json/new
@@ -191,6 +192,10 @@ class FakeBrowser:
                         href = self.urls.get(target_id, "about:blank")
                         value = {"origin": browser_read._origin_of(href), "href": href}
                 elif _leave_stamp_from_expression(expr) is not None:
+                    if self.stamp_fails:
+                        self._send(sock, {"id": message["id"], "result": {
+                            "result": {"type": "undefined"}, "exceptionDetails": {"text": "boom"}}})
+                        continue
                     self.leave_marks[target_id] = _leave_stamp_from_expression(expr)
                     value = None
                 else:
@@ -475,8 +480,11 @@ def test_page_identity_matches_chrome_url_pathname():
         "const p=process.argv[1]; const u=new URL('https://example.test'); u.pathname=p;"
         "process.stdout.write(u.pathname);"
     )
+    if shutil.which("node") is None:
+        pytest.skip("node is not installed")
     for path in cases:
-        node = subprocess.run(["node", "-e", script, path], capture_output=True, text=True, check=True)
+        node = subprocess.run(["node", "-e", script, path], capture_output=True, text=True,
+                              check=True, timeout=10)
         assert browser_read._canonicalize_path(path) == node.stdout, path
 
 
@@ -582,6 +590,14 @@ def test_settlement_does_not_run_the_script_on_the_previous_page_after_navigate(
     assert fake.suppressed_scripts >= delay
     assert fake.script_runs == browser_read._STABLE_POLLS
     assert "user-1" not in fake.leave_marks   # new document cleared the mark
+
+
+def test_a_leave_stamp_that_throws_stops_the_read_before_navigating(endpoint):
+    fake = endpoint([ready(9)])
+    fake.stamp_fails = True
+    user_tab(fake, path="/chats")
+    assert error_code(read) == "browser_read_failed"
+    assert fake.navigated == [] and fake.closed == [] and not fake.created
 
 
 def test_spa_url_change_on_old_document_still_suppresses_script(endpoint):
@@ -723,7 +739,7 @@ def test_a_failure_listing_the_open_tabs_is_unavailable_and_opens_nothing(endpoi
     assert not fake.created and fake.closed == []
 
 
-def test_a_reused_tab_that_has_left_the_origin_is_denied_and_left_alone(endpoint):
+def test_a_reused_tab_that_is_found_off_the_origin_is_denied_after_the_move_and_left_open(endpoint):
     # Listed on /chats: Solar navigates to the registered URL, then the page is elsewhere.
     fake = endpoint([page(origin="https://elsewhere.example.test", data=None)])
     user_tab(fake)
