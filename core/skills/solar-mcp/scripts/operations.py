@@ -1263,22 +1263,19 @@ OPERATIONS: dict[str, Operation] = {op.name: op for op in (
                 "browser_read_refused", "browser_read_failed"),
         effects="Opens one tab on the registered origin in the Solar browser profile, runs the owner's "
                 "pinned script there and returns only its declared fields, under {read, data}. If exactly "
-                "one page tab of that origin is already open it is reused instead: live location is "
-                "checked after connect (not atomic with navigate); taken to the registered page only if "
-                "it is on another one (Chrome pathname compare; registered navigate string kept), with "
-                "an ephemeral leave mark on the pre-navigate document, no request interception, and "
-                "never closed; with none or several it opens a tab of its own (and closes it) and "
-                "touches none of them. On a reused tab a redirect that leaves the origin is reported, "
-                "not undone; same-origin redirects may settle; dialogs are not auto-accepted. The "
+                "one page tab of that origin is already on the registered page (Chrome pathname "
+                "compare) it is reused as it is: no navigation, no request interception, never "
+                "closed. In every other case (no such tab, several, or a tab on another page) it "
+                "opens a tab of its own, made to see itself visible and focused, and closes it "
+                "afterwards: the user's tabs are never navigated. The "
                 "caller supplies a name and nothing else: no URL, script, selector or argument. A0 "
                 "here means the owner's registration is the authorization: Solar pins the script and "
                 "filters the navigation and the output, but does not verify that the script only "
                 "reads. While the read runs in a tab of its own, navigation outside the origin is "
-                "refused (on a reused tab only the wrapper's gates apply) and a script that changed "
-                "since it was registered does not run. The wrapper runs the script only on the "
-                "registered origin and not on the stamped pre-navigate document after a Solar "
-                "navigate; three identical results in a row settle the read. See SKILL.md, Where the "
-                "guarantee ends."),
+                "refused (on a reused tab only the wrapper's origin gate applies) and a script that "
+                "changed since it was registered does not run. The wrapper runs the script only on the "
+                "registered origin; three identical results in a row settle the read. See SKILL.md, "
+                "Where the guarantee ends."),
     Operation(
         "action.run", A3, "Run one registered action of one registered action skill under a live mandate.",
         _obj(dict(skill=SLUG, action=SLUG, mandate=SLUG, automated={"type": "boolean"}),
