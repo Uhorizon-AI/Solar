@@ -487,7 +487,8 @@ def test_same_page_encodes_raw_characters_like_chrome():
 def test_page_identity_matches_chrome_url_pathname():
     """Python path keys must agree with Node/Chrome URL pathname for the same inputs."""
     cases = ["/a//b", "/a/b", "/a/.", "/a/./", "/a", "/a/", "/a/../b", "/a/./c",
-             "/a/%2e", "/a/%2e%2e", "/a/%2E", "/a//", "/"]
+             "/a/%2e", "/a/%2e%2e", "/a/%2E", "/a//", "/",
+             "/café", "/caf%C3%A9", "/a b", "/a%20b", "/a\\b", "/a\\..\\b", "/日本"]
     script = (
         "const p=process.argv[1]; const u=new URL('https://example.test'); u.pathname=p;"
         "process.stdout.write(u.pathname);"
@@ -497,7 +498,11 @@ def test_page_identity_matches_chrome_url_pathname():
     for path in cases:
         node = subprocess.run(["node", "-e", script, path], capture_output=True, text=True,
                               check=True, timeout=10)
-        assert browser_read._canonicalize_path(path) == node.stdout, path
+        if path.isascii() and " " not in path and "\\" not in path:
+            assert browser_read._canonicalize_path(path) == node.stdout, path
+        # the full page key (raw characters encoded, `\\` as `/`) agrees with Chrome too
+        key = browser_read._page_identity("https://example.test" + path)[2]
+        assert key == node.stdout, path
 
 
 def test_unavailable_browser_is_distinct(monkeypatch):
