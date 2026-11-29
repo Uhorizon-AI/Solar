@@ -246,26 +246,26 @@ Outside, and said plainly rather than disguised:
   - the wrapper does not run the script while the stamped document remains (a same-document
     change such as `history.replaceState` does not clear the stamp); once it is replaced,
     settlement counts three identical answers on the registered origin;
-  - the script runs in the user's
-  live session and can leave that tab on another page after the read. The read reports
-  `browser_scope_denied` only if a poll finds the page loaded on another origin; a move
-  that starts after the last poll of the read (the third stable result ends it) goes
-  unreported. It reports `browser_read_failed` if the read does not settle before the
-  deadline, and it does not undo the move. The script is JavaScript running in the
-  logged-in session: it runs on each poll where the wrapper allows it (registered origin,
-  and not the stamped pre-navigate document after a Solar navigate), until three identical
-  results in a row settle the read (in the user's live session when the tab is reused),
-  and it can click, type or call `fetch` or `POST` to any origin, and the interception
-  (only on a tab Solar opened) sees document requests only, not other requests or
-  websockets.
-  Review a script before registering its digest; a changed script stops running until it
-  is registered again. Solar does not stop a process running as the user from using the
-  browser's local debugging port, and it relies on Chrome to honour the paused-request
-  protocol. If the read tab cannot be confirmed closed and the debugging connection is
-  then dropped, Chrome may release a request that was still paused; the read reports
-  `browser_unavailable` and first stops the load and blanks the tab, which narrows that
-  window but cannot close it (the debugging protocol has no block that survives a lost
-  connection);
+  - the script runs in the user's live session and can leave that tab on another page
+    after the read. The read reports
+    `browser_scope_denied` only if a poll finds the page loaded on another origin; a move
+    that starts after the last poll of the read (the third stable result ends it) goes
+    unreported. It reports `browser_read_failed` if the read does not settle before the
+    deadline, and it does not undo the move. The script is JavaScript running in the
+    logged-in session: it runs on each poll where the wrapper allows it (registered origin,
+    and not the stamped pre-navigate document after a Solar navigate), until three identical
+    results in a row settle the read (in the user's live session when the tab is reused),
+    and it can click, type or call `fetch` or `POST` to any origin, and the interception
+    (only on a tab Solar opened) sees document requests only, not other requests or
+    websockets.
+    Review a script before registering its digest; a changed script stops running until it
+    is registered again. Solar does not stop a process running as the user from using the
+    browser's local debugging port, and it relies on Chrome to honour the paused-request
+    protocol. If the read tab cannot be confirmed closed and the debugging connection is
+    then dropped, Chrome may release a request that was still paused; the read reports
+    `browser_unavailable` and first stops the load and blanks the tab, which narrows that
+    window but cannot close it (the debugging protocol has no block that survives a lost
+    connection);
 - the `.env` of a planet is the planet's. Solar does not mediate it.
 
 ## Runtime dependencies

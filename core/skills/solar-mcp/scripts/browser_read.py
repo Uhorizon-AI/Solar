@@ -269,16 +269,33 @@ def _canonicalize_path(raw_path: str) -> str:
     return "/" + "/".join(out)
 
 
+# Characters Chrome percent-encodes in a path or query when they appear raw (WHATWG URL
+# path/query percent-encode sets for special schemes). Existing `%xx` escapes are left as given.
+_RAW_PATH_UNSAFE = re.compile(r"[\x00-\x20\x7f-\U0010ffff\"<>`{}]")
+_RAW_QUERY_UNSAFE = re.compile(r"[\x00-\x20\x7f-\U0010ffff\"<>']")
+
+
+def _percent_encode_raw(text: str, unsafe: "re.Pattern[str]") -> str:
+    return unsafe.sub(lambda m: "".join(f"%{b:02X}" for b in m.group(0).encode("utf-8")), text)
+
+
 def _page_identity(url: str) -> tuple:
     """Browser-facing page key for reuse decisions (not for rewriting navigate targets).
 
     Fragments are ignored. An empty path and `/` compare equal. Path canonicalization follows
     Chrome/`URL` pathname rules (empty segments from `//` kept; literal and percent-encoded
-    `.` / `..` collapsed). Host/port casing beyond what `prepare()` already requires is left
+    `.` / `..` collapsed; raw spaces, non-ASCII and `\\` normalized like Chrome). Host/port casing beyond what `prepare()` already requires is left
     alone: registrations must already be a bare https origin matching the page URL's netloc.
     """
-    parts = urlsplit(urldefrag(url or "").url)
-    return (parts.scheme, parts.netloc, _canonicalize_path(parts.path or "/"), parts.query)
+    bare = urldefrag(url or "").url
+    parts = urlsplit(bare)
+    # Chrome treats `\` as `/` in https paths and encodes raw spaces and non-ASCII characters,
+    # so `/café` and `/caf%C3%A9` (or `/a b` and `/a%20b`) are the same page.
+    path = _percent_encode_raw(parts.path.replace("\\", "/") or "/", _RAW_PATH_UNSAFE)
+    query = _percent_encode_raw(parts.query, _RAW_QUERY_UNSAFE)
+    # `/` and `/?` differ in Chrome (the second keeps an empty search); urlsplit drops that `?`.
+    has_query = "?" in bare
+    return (parts.scheme, parts.netloc, _canonicalize_path(path), has_query, query)
 
 
 def _same_page(left: str, right: str) -> bool:

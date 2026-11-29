@@ -472,6 +472,18 @@ def test_same_page_normalizes_empty_path_and_ignores_fragment():
     assert browser_read._same_page(ORIGIN + "/a/%2e%2e/b", ORIGIN + "/b")
 
 
+def test_same_page_encodes_raw_characters_like_chrome():
+    assert browser_read._same_page(ORIGIN + "/café", ORIGIN + "/caf%C3%A9")
+    assert browser_read._same_page(ORIGIN + "/a b", ORIGIN + "/a%20b")
+    assert browser_read._same_page(ORIGIN + "/a\\b", ORIGIN + "/a/b")
+    assert browser_read._same_page(ORIGIN + "/?q=a b", ORIGIN + "/?q=a%20b")
+    assert browser_read._same_page(ORIGIN + "/?q=café", ORIGIN + "/?q=caf%C3%A9")
+    # still distinct pages
+    assert not browser_read._same_page(ORIGIN + "/", ORIGIN + "/?")
+    assert not browser_read._same_page(ORIGIN + "/café", ORIGIN + "/cafe")
+    assert not browser_read._same_page(ORIGIN + "/a b", ORIGIN + "/a%2Fb")
+
+
 def test_page_identity_matches_chrome_url_pathname():
     """Python path keys must agree with Node/Chrome URL pathname for the same inputs."""
     cases = ["/a//b", "/a/b", "/a/.", "/a/./", "/a", "/a/", "/a/../b", "/a/./c",
