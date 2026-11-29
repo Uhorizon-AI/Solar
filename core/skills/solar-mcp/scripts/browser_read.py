@@ -34,10 +34,11 @@ reused-tab navigation is not intercepted: a redirect that leaves the origin is r
 dialogs. Page identity for reuse compares URLs the way Chrome normalizes them (fragment
 ignored; empty path equals `/`; literal and percent-encoded `.` / `..` collapsed; empty
 path segments from `//` kept; raw spaces, non-ASCII characters and `\\` equal their
-percent-encoded or `/` forms; `/` and `/?` stay different pages) without rewriting the registered string passed to
-`Page.navigate`. After a Solar navigate on a reused tab, an ephemeral mark on the
-pre-navigate document blocks the script until that document is gone (a same-document URL
-change does not clear it; a new document that lands on the previous URL may run). The live
+percent-encoded or `/` forms; `/` and `/?` stay different pages) without rewriting the
+registered string passed to `Page.navigate`. After a Solar navigate on a reused tab, an
+ephemeral mark on the pre-navigate document blocks the script until that document is
+gone (a same-document URL change does not clear it; a new document that lands on the
+previous URL may run). The live
 probe and `Page.navigate` are not one atomic step: a user move in that interval can still
 race. Settlement counts identical script answers on the registered origin once the script
 has been allowed to run. Reads are serialized with a file lock under one absolute deadline
@@ -286,7 +287,8 @@ def _page_identity(url: str) -> tuple:
     Fragments are ignored. An empty path and `/` compare equal. Path canonicalization follows
     Chrome/`URL` pathname rules (empty segments from `//` kept; literal and percent-encoded
     `.` / `..` collapsed; raw spaces, non-ASCII and `\\` normalized like Chrome). Host/port
-    casing beyond what `prepare()` already requires is left alone: registrations must already be a bare https origin matching the page URL's netloc.
+    casing beyond what `prepare()` already requires is left alone: registrations must already
+    be a bare https origin matching the page URL's netloc.
     """
     bare = urldefrag(url or "").url
     parts = urlsplit(bare)

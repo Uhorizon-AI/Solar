@@ -238,7 +238,7 @@ Outside, and said plainly rather than disguised:
     the owner's registered URL (not rewritten, never the caller's) and leaves the tab open.
     An empty path and `/` compare equal, Chrome pathname rules apply (`.` / `..`, also
     percent-encoded; empty segments from `//` kept), raw spaces, non-ASCII characters and
-    `\\` equal their percent-encoded or `/` forms (`/café` is `/caf%C3%A9`), `/` and `/?`
+    `\` equal their percent-encoded or `/` forms (`/café` is `/caf%C3%A9`), `/` and `/?`
     are different pages, and a fragment alone is not another page;
   - a navigate Solar starts can redirect off-origin (for example an SSO bounce): the read
     reports `browser_scope_denied` and does not undo the move. A same-origin redirect (such as
