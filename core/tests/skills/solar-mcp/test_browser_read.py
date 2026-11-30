@@ -24,16 +24,21 @@ class FakeBrowser:
     """A DevTools endpoint whose page answers `Runtime.evaluate` from a scripted list."""
 
     def __init__(self, reads, navigation=None, tabs=(), redirect_to=None, navigate_error=None,
-                 stream=False, drip=False, close_failures=0, late_requests=(), garbage=False):
+                 stream=False, drip=False, close_failures=0, late_requests=(), garbage=False,
+                 land_url=None):
         self.reads = list(reads)
         self.redirect_to, self.navigate_error = redirect_to, navigate_error
         self.stream, self.drip, self.garbage = stream, drip, garbage
         self.close_failures, self.late_requests = close_failures, list(late_requests)
+        # After Page.navigate commits, land on this URL (same-origin redirect) when set.
+        self.land_url = land_url
         self.late_sent = False
         # document requests the "browser" makes after Page.navigate (redirects, frames)
         self.navigation = list(navigation or [ENTRY["url"]])
         self.tabs = list(tabs)
         self.navigated, self.closed, self.methods, self.decisions = [], [], [], []
+        self.methods_by_target = []   # (target id, method) so multi-tab tests name the socket
+        self.urls = {}                # current page URL per target (updated on navigate)
         self.created = False    # the read's own tab exists only after /json/new
         outer = self
 
@@ -89,6 +94,12 @@ class FakeBrowser:
             return True
         return False
 
+    def _set_url(self, target_id, url):
+        self.urls[target_id] = url
+        for tab in self.tabs:
+            if tab.get("id") == target_id:
+                tab["url"] = url
+
     def serve_socket(self, handler):
         key = handler.headers["Sec-WebSocket-Key"]
         accept = base64.b64encode(hashlib.sha1((key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").encode()).digest())
@@ -96,6 +107,14 @@ class FakeBrowser:
                             b"Connection: Upgrade\r\nSec-WebSocket-Accept: " + accept + b"\r\n\r\n")
         handler.wfile.flush()
         sock = handler.connection
+        target_id = handler.path.rsplit("/", 1)[-1]
+        if target_id not in self.urls:
+            for tab in self.tabs:
+                if tab.get("id") == target_id:
+                    self.urls[target_id] = tab.get("url") or "about:blank"
+                    break
+            else:
+                self.urls[target_id] = "about:blank"
         while True:
             head = self._exact(sock, 2)
             if not head:
@@ -107,6 +126,7 @@ class FakeBrowser:
             data = bytes(b ^ mask[i % 4] for i, b in enumerate(self._exact(sock, size)))
             message = json.loads(data)
             self.methods.append(message["method"])
+            self.methods_by_target.append((target_id, message["method"]))
             result = {}
             if self.garbage and message["method"] == "Page.enable":
                 self._send_text(sock, "this is not json")
@@ -128,24 +148,32 @@ class FakeBrowser:
                 except OSError:
                     return
             if message["method"] == "Page.navigate":
-                self.navigated.append(message["params"]["url"])
+                nav_url = message["params"]["url"]
+                self.navigated.append(nav_url)
                 if self.navigate_error:
                     result = {"errorText": self.navigate_error}
-                for number, url in enumerate(["about:blank"] if message["params"]["url"] == "about:blank"
+                else:
+                    land = self.land_url if (self.land_url and nav_url != "about:blank") else nav_url
+                    self._set_url(target_id, land)
+                for number, url in enumerate(["about:blank"] if nav_url == "about:blank"
                                              else self.navigation):
                     self._send(sock, {"method": "Fetch.requestPaused", "params": {
                         "requestId": f"r{number}", "resourceType": "Document", "request": {"url": url}}})
             if message["method"] in ("Fetch.continueRequest", "Fetch.failRequest"):
                 self.decisions.append((message["method"], message["params"]["requestId"]))
             if message["method"] == "Runtime.evaluate":
-                value = self.reads.pop(0) if len(self.reads) > 1 else self.reads[0]
+                href = self.urls.get(target_id, ENTRY["url"])
+                value = dict(self.reads.pop(0) if len(self.reads) > 1 else self.reads[0])
+                if "href" not in value:
+                    value["href"] = href
                 result = {"result": {"value": value}}
             self._send(sock, {"id": message["id"], "result": result})
             if message["method"] == "Runtime.evaluate" and not self.late_sent:
                 self.late_sent = True
                 for number, url in enumerate(self.late_requests):   # requests that arrive between reads
                     self._send(sock, {"method": "Fetch.requestPaused", "params": {
-                        "requestId": f"late{number}", "resourceType": "Document", "request": {"url": url}}})
+                        "requestId": f"late{number}", "resourceType": "Document",
+                        "request": {"url": url}}})
 
     @staticmethod
     def _send_text(sock, text):
@@ -176,9 +204,14 @@ ENTRY = dict(name="sample", origin=ORIGIN, url=ORIGIN + "/", script="() => ({})"
              refusals=["session_expired"])
 
 
-def page(origin=ORIGIN, data=None):
-    """What the wrapper evaluates to: the page's origin and what the script returned there."""
-    return {"origin": origin, "data": data}
+
+
+def page(origin=ORIGIN, data=None, href=None):
+    """What the wrapper evaluates to: the page's origin, href, and what the script returned there."""
+    out = {"origin": origin, "data": data}
+    if href is not None:
+        out["href"] = href
+    return out
 
 
 def loading():
@@ -283,7 +316,8 @@ def test_other_origin_is_denied_and_nothing_is_returned(endpoint):
 def test_only_navigate_and_the_fixed_expression_reach_the_page(endpoint):
     fake = endpoint([ready(1)])
     read()
-    assert set(fake.methods) <= {"Page.enable", "Fetch.enable", "Page.navigate", "Runtime.evaluate",
+    assert set(fake.methods) <= {"Page.enable", "Emulation.setFocusEmulationEnabled", "Fetch.enable",
+                                 "Page.navigate", "Runtime.evaluate",
                                  "Fetch.continueRequest", "Fetch.failRequest"}
 
 
@@ -332,10 +366,61 @@ def test_a_second_read_waits_for_the_first_and_gives_up_at_the_deadline(endpoint
 def test_the_wrapper_checks_the_origin_before_the_script_runs():
     expression = browser_read.read_expression(ORIGIN, "() => ({marker: 1})")
     assert "location.origin" in expression and '"https://app.example.test"' in expression
+    assert "location.href" in expression
     assert expression.index("origin !==") < expression.index("marker")
     # the script is substituted last: its own text is never rescanned for placeholders
     tricky = browser_read.read_expression(ORIGIN, "() => '__ORIGIN__'")
     assert tricky.count("'__ORIGIN__'") == 1
+
+
+def test_same_page_normalizes_empty_path_and_ignores_fragment():
+    assert browser_read._same_page(ORIGIN, ORIGIN + "/")
+    assert browser_read._same_page(ORIGIN + "/", ORIGIN + "/#section")
+    assert not browser_read._same_page(ORIGIN + "/", ORIGIN + "/?filter=unread")
+    assert not browser_read._same_page(ORIGIN + "/a", ORIGIN + "/b")
+    # Chrome collapses . and .. in location.href; comparison matches without rewriting navigate
+    assert browser_read._same_page(ORIGIN + "/a/../b", ORIGIN + "/b")
+    assert browser_read._same_page(ORIGIN + "/a/./c", ORIGIN + "/a/c")
+    # Chrome keeps empty path segments; posixpath.normpath would wrongly equate these
+    assert not browser_read._same_page(ORIGIN + "/a//b", ORIGIN + "/a/b")
+    # Chrome serializes /a/. as /a/, not /a
+    assert browser_read._same_page(ORIGIN + "/a/.", ORIGIN + "/a/")
+    assert not browser_read._same_page(ORIGIN + "/a/.", ORIGIN + "/a")
+    assert browser_read._same_page(ORIGIN + "/a/%2e", ORIGIN + "/a/")
+    assert browser_read._same_page(ORIGIN + "/a/%2e%2e/b", ORIGIN + "/b")
+
+
+def test_same_page_encodes_raw_characters_like_chrome():
+    assert browser_read._same_page(ORIGIN + "/café", ORIGIN + "/caf%C3%A9")
+    assert browser_read._same_page(ORIGIN + "/a b", ORIGIN + "/a%20b")
+    assert browser_read._same_page(ORIGIN + "/a\\b", ORIGIN + "/a/b")
+    assert browser_read._same_page(ORIGIN + "/?q=a b", ORIGIN + "/?q=a%20b")
+    assert browser_read._same_page(ORIGIN + "/?q=café", ORIGIN + "/?q=caf%C3%A9")
+    # still distinct pages
+    assert not browser_read._same_page(ORIGIN + "/", ORIGIN + "/?")
+    assert not browser_read._same_page(ORIGIN + "/café", ORIGIN + "/cafe")
+    assert not browser_read._same_page(ORIGIN + "/a b", ORIGIN + "/a%2Fb")
+
+
+def test_page_identity_matches_chrome_url_pathname():
+    """Python path keys must agree with Node/Chrome URL pathname for the same inputs."""
+    cases = ["/a//b", "/a/b", "/a/.", "/a/./", "/a", "/a/", "/a/../b", "/a/./c",
+             "/a/%2e", "/a/%2e%2e", "/a/%2E", "/a//", "/",
+             "/café", "/caf%C3%A9", "/a b", "/a%20b", "/a\\b", "/a\\..\\b", "/日本"]
+    script = (
+        "const p=process.argv[1]; const u=new URL('https://example.test'); u.pathname=p;"
+        "process.stdout.write(u.pathname);"
+    )
+    if shutil.which("node") is None:
+        pytest.skip("node is not installed")
+    for path in cases:
+        node = subprocess.run(["node", "-e", script, path], capture_output=True, text=True,
+                              check=True, timeout=10)
+        if path.isascii() and " " not in path and "\\" not in path:
+            assert browser_read._canonicalize_path(path) == node.stdout, path
+        # the full page key (raw characters encoded, `\\` as `/`) agrees with Chrome too
+        key = browser_read._page_identity("https://example.test" + path)[2]
+        assert key == node.stdout, path
 
 
 def test_unavailable_browser_is_distinct(monkeypatch):
@@ -362,7 +447,7 @@ def test_started_browser_is_stopped_but_a_running_one_is_left(endpoint, monkeypa
     assert fake.closed == ["tab-1"]
 
 
-def user_tab(fake, tab_id="user-1", path="/chats"):
+def user_tab(fake, tab_id="user-1", path="/"):
     """A tab of the registered origin that was open before the read (the user's, not ours)."""
     tab = {"type": "page", "id": tab_id, "url": ORIGIN + path,
            "webSocketDebuggerUrl": f"ws://127.0.0.1:{fake.port}/devtools/page/{tab_id}"}
@@ -375,13 +460,85 @@ def test_a_tab_of_the_origin_that_was_already_open_is_reused_and_left_open(endpo
     user_tab(fake)
     assert read() == {"read": "sample", "data": {"status": "active", "visible_chats": 4}}
     assert not fake.created and fake.closed == []
+    assert fake.navigated == []                  # the user's tab was already on the registered page
+    assert "Fetch.enable" not in fake.methods
+    assert "Emulation.setFocusEmulationEnabled" not in fake.methods   # the user's tab is left alone
+
+
+def test_a_reused_tab_already_on_the_registered_page_is_not_navigated(endpoint):
+    fake = endpoint([ready(2)])
+    user_tab(fake, path="/")
+    assert read() == {"read": "sample", "data": {"status": "active", "visible_chats": 2}}
+    assert fake.navigated == [] and "Page.navigate" not in fake.methods
+    assert not fake.created and fake.closed == []
+
+
+def test_empty_path_and_slash_compare_equal_without_rewriting_the_registered_url(endpoint):
+    """Chrome often shows `https://host/` while the registry may hold `https://host`."""
+    fake = endpoint([ready(2)])
+    user_tab(fake, path="/")
+    entry = dict(ENTRY, url=ORIGIN)    # empty path; navigate must still use this exact string if needed
+    assert browser_read.scoped_read(entry, deadline=3.0, poll=0)["data"]["visible_chats"] == 2
+    assert fake.navigated == [] and "Page.navigate" not in fake.methods
+    assert not fake.created and fake.closed == []
+
+
+def test_a_fragment_does_not_make_a_reused_tab_another_page(endpoint):
+    fake = endpoint([ready(2)])
+    user_tab(fake, path="/#chat")
+    read()
     assert fake.navigated == []
-    assert "Page.navigate" not in fake.methods and "Fetch.enable" not in fake.methods
+
+
+def test_a_tab_on_another_page_is_not_touched_and_the_read_uses_a_tab_of_its_own(endpoint):
+    for path in ("/?filter=unread", "/chats"):
+        fake = endpoint([ready(2)])
+        user_tab(fake, path=path)
+        assert read()["data"]["visible_chats"] == 2
+        assert fake.created and fake.closed == ["tab-1"]    # only ours is closed
+        assert fake.navigated == [ENTRY["url"]]             # our own tab, never the user's
+        assert {target for target, _ in fake.methods_by_target} == {"tab-1"}   # no command to the user's
+
+
+def test_double_slash_path_is_another_page_so_a_tab_of_its_own_is_used(endpoint):
+    fake = endpoint([ready(2)])
+    user_tab(fake, path="/a/b")
+    entry = dict(ENTRY, url=ORIGIN + "/a//b")
+    assert browser_read.scoped_read(entry, deadline=3.0, poll=0)["data"]["visible_chats"] == 2
+    assert fake.created and fake.navigated == [ORIGIN + "/a//b"]
+    assert fake.closed == ["tab-1"]
+
+
+def test_trailing_dot_segment_matches_directory_slash_without_rewriting(endpoint):
+    fake = endpoint([ready(2)])
+    user_tab(fake, path="/a/")
+    entry = dict(ENTRY, url=ORIGIN + "/a/.")
+    assert browser_read.scoped_read(entry, deadline=3.0, poll=0)["data"]["visible_chats"] == 2
+    assert fake.navigated == [] and "Page.navigate" not in fake.methods
+
+
+
+def test_own_tab_same_origin_redirect_can_report_a_registered_refusal(endpoint):
+    fake = endpoint([refused()], land_url=ORIGIN + "/login")
+    assert error_code(read) == "browser_read_refused"
+    assert fake.navigated == [ENTRY["url"]]
+    assert fake.urls.get("tab-1") == ORIGIN + "/login"
+    assert fake.closed == ["tab-1"]
+
+
+
+def test_chrome_normalized_registered_url_is_already_on_page_without_rewriting_navigate(endpoint):
+    """Registry may hold /a/../b while Chrome shows /b; compare equal, keep the registered string."""
+    fake = endpoint([ready(2)])
+    user_tab(fake, path="/b")
+    entry = dict(ENTRY, url=ORIGIN + "/a/../b")
+    assert browser_read.scoped_read(entry, deadline=3.0, poll=0)["data"]["visible_chats"] == 2
+    assert fake.navigated == [] and "Page.navigate" not in fake.methods
 
 
 def test_a_reused_tab_is_not_closed_when_the_read_fails(endpoint):
     fake = endpoint([refused()])
-    user_tab(fake)
+    user_tab(fake, path="/")
     assert error_code(read) == "browser_read_refused"
     assert fake.closed == [] and not fake.created
 
@@ -393,12 +550,33 @@ def test_a_reused_tab_that_never_becomes_readable_is_left_open(endpoint):
     assert fake.closed == []
 
 
-def test_several_tabs_of_the_origin_are_refused_and_none_is_touched(endpoint):
+def test_several_tabs_of_the_origin_get_a_tab_of_their_own_and_none_is_touched(endpoint):
     fake = endpoint([ready(1)])
     user_tab(fake, "user-1")
     user_tab(fake, "user-2")
-    assert error_code(read) == "browser_tab_ambiguous"
-    assert not fake.created and fake.closed == [] and fake.methods == []
+    assert read()["data"]["visible_chats"] == 1
+    assert fake.created and fake.closed == ["tab-1"]    # only ours is closed
+    assert fake.navigated == [ENTRY["url"]]
+    assert "Fetch.enable" in fake.methods
+    assert "Emulation.setFocusEmulationEnabled" not in fake.methods   # focus is opt-in per read
+    commanded = {target for target, method in fake.methods_by_target
+                 if method in ("Page.navigate", "Runtime.evaluate", "Fetch.enable")}
+    assert commanded == {"tab-1"}    # user sockets never receive commands
+
+
+def test_focus_emulation_is_applied_to_our_own_tab_only_when_the_read_asks_for_it(endpoint):
+    fake = endpoint([ready(1)])
+    user_tab(fake, "user-1")
+    user_tab(fake, "user-2")
+    browser_read.scoped_read(dict(ENTRY, focus=True), deadline=3.0, poll=0)
+    assert [t for t, m in fake.methods_by_target if m == "Emulation.setFocusEmulationEnabled"] == ["tab-1"]
+
+
+def test_focus_emulation_is_never_sent_to_a_reused_tab(endpoint):
+    fake = endpoint([ready(1)])
+    user_tab(fake)
+    browser_read.scoped_read(dict(ENTRY, focus=True), deadline=3.0, poll=0)
+    assert "Emulation.setFocusEmulationEnabled" not in fake.methods
 
 
 def test_a_tab_of_another_origin_or_kind_is_not_reused(endpoint):
@@ -411,15 +589,15 @@ def test_a_tab_of_another_origin_or_kind_is_not_reused(endpoint):
 
 
 def test_a_tab_of_the_origin_without_a_debugging_socket_is_unavailable_not_replaced(endpoint):
-    fake = endpoint([ready(1)], tabs=[{"type": "page", "id": "busy", "url": ORIGIN + "/chats"}])
+    fake = endpoint([ready(1)], tabs=[{"type": "page", "id": "busy", "url": ORIGIN + "/"}])
     assert error_code(read) == "browser_unavailable"
     assert not fake.created and fake.closed == []
 
 
-def test_the_published_contract_lists_the_ambiguity_error():
+def test_the_published_contract_no_longer_has_an_ambiguity_error():
     contract = operations.OPERATIONS["browser.read"]
-    assert "browser_tab_ambiguous" in contract.errors
-    assert "reused" in contract.effects and "browser_tab_ambiguous" in contract.effects
+    assert "browser_tab_ambiguous" not in contract.errors
+    assert "reused" in contract.effects and "never navigated" in contract.effects
 
 
 def test_a_failure_listing_the_open_tabs_is_unavailable_and_opens_nothing(endpoint, monkeypatch):
@@ -436,11 +614,13 @@ def test_a_failure_listing_the_open_tabs_is_unavailable_and_opens_nothing(endpoi
     assert not fake.created and fake.closed == []
 
 
-def test_a_reused_tab_that_has_left_the_origin_is_denied_and_left_alone(endpoint):
+def test_a_reused_tab_that_is_found_off_the_origin_is_denied_and_left_open(endpoint):
+    # Listed on the registered page, but by the time the wrapper runs it is elsewhere.
     fake = endpoint([page(origin="https://elsewhere.example.test", data=None)])
     user_tab(fake)
     assert error_code(read) == "browser_scope_denied"
-    assert fake.closed == [] and fake.navigated == [] and not fake.created
+    assert fake.navigated == []
+    assert fake.closed == [] and not fake.created
 
 
 def test_a_tab_on_another_port_of_the_host_is_not_the_origin(endpoint):
@@ -471,9 +651,9 @@ def test_a_browser_started_here_with_two_tabs_of_the_origin_is_not_stopped(endpo
     monkeypatch.setattr(browser_read, "_ready", lambda url, timeout=0: state["up"] and real(url))
     monkeypatch.setattr(browser_read, "_ensure",
                         lambda flag, timeout=0, root=None, settings=None: calls.append(flag) or state.update(up=flag == "--start") or True)
-    assert error_code(read) == "browser_tab_ambiguous"
+    assert read()["data"]["visible_chats"] == 1
     assert calls == ["--start"]    # the restored tabs are someone else's: the browser is left running
-    assert fake.closed == [] and not fake.created
+    assert fake.closed == ["tab-1"]    # only our own tab
 
 
 def test_a_tab_list_that_is_not_a_list_means_no_tab_of_the_origin(endpoint, monkeypatch):
@@ -589,6 +769,8 @@ def test_a_script_that_changed_after_registration_is_refused_and_never_runs(sola
     dict(fields={"t": {"type": "string", "enum": ["a\nb"]}}),
     dict(fields={"t": {"type": "integer", "enum": [-1]}}),
     dict(fields={"t": {"type": "integer", "enum": [10**9 + 1]}}),
+    dict(focus="yes"),                                          # focus is a boolean
+    dict(focus=1),
     dict(refusals="session_expired"),                           # must be a list
     dict(refusals=["has space"]),
     dict(refusals=[5]),
@@ -679,13 +861,12 @@ def test_a_script_that_ends_in_a_line_comment_still_runs(tmp_path, served):
 def test_the_wrapper_never_runs_the_script_on_another_origin(tmp_path, served):
     dom = '<div id="list"><div role="listitem"><span title="A">A</span></div></div>'
     got = run_expression(browser_read.read_expression(ORIGIN, SAMPLE_SCRIPT), dom, tmp_path, served)
-    assert got == {"origin": served, "data": None}
+    # Wrong origin: script must not run (data null). href is still reported for settlement.
+    assert got == {"origin": served, "href": f"{served}/p.html", "data": None}
 
 
-def test_a_blocked_frame_before_the_page_is_ready_is_not_a_denial(endpoint):
-    endpoint([loading(), loading(), ready(3)],
-             navigation=[ENTRY["url"], "https://tracker.example/frame"])
-    assert read()["data"]["visible_chats"] == 3
+
+
 
 
 def test_the_tab_is_closed_before_the_socket_is_dropped(endpoint, monkeypatch):

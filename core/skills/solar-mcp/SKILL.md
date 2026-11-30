@@ -131,7 +131,7 @@ Malformed JSON-RPC or tool arguments retain protocol errors; domain pre-confirma
 | `async_execution.apply` | A2 | Same, for one exact `revision` and `proposal_digest`. Applies that revision to the runtime's policy in one transaction if the file still holds exactly it and it validates; otherwise the applied policy stays. Every claim, manual or worker, reads the applied revision. A provider task never prepares or applies it |
 | `telegram.send` | A2 | Same, for one exact text and an explicit `chat_id`. Sending outside the machine is never implicit |
 | `browser.probe` | A0 | Starts Chrome headless with a disposable profile and reads a fixed synthetic page. Takes no arguments (no URL, session, selector or script). Returns `browser`, `headless` and the fixture marker `solar-browser-42`. Errors: `browser_unavailable`, `browser_probe_failed`. Tests browser execution only; it does not reach authenticated sites |
-| `browser.read` | A0 | **The owner's registration is the authorization**: Solar does not verify that the script only reads (see "Where the guarantee ends"). Runs one browser read the owner registered in `<runtime>/mcp/browser-reads.json`: one origin, one page, a script file pinned by SHA-256, the fields it may return and the refusal codes it may report. The caller sends only the name (`read`), never a URL, script, selector or argument. Opens one tab in the Solar browser profile (its logged-in sessions), refuses navigation outside the origin while it runs, and closes it afterwards. If exactly one page tab of the registered origin is already open, it reuses that tab as it is instead (no navigation, no request interception: the wrapper's origin check still runs) and never closes it; with several it fails with `browser_tab_ambiguous` and touches none. Either way it returns `{"read": name, "data": {...}}` with only the declared fields: integers, booleans and strings from a closed list (`enum`), never free page text. Errors: `browser_read_not_registered`, `browser_read_invalid`, `browser_read_changed` (the script changed since it was registered: nothing runs), `browser_unavailable`, `browser_scope_denied`, `browser_tab_ambiguous` (several tabs of the origin are open), `browser_read_refused` (the script reported a registered refusal such as an expired session, as `<read>: <code>`), `browser_read_failed` |
+| `browser.read` | A0 | **The owner's registration is the authorization**: Solar does not verify that the script only reads (see "Where the guarantee ends"). Runs one browser read the owner registered in `<runtime>/mcp/browser-reads.json`: one origin, one page, a script file pinned by SHA-256, the fields it may return and the refusal codes it may report. The caller sends only the name (`read`), never a URL, script, selector or argument. Opens one tab in the Solar browser profile (its logged-in sessions), refuses navigation outside the origin while it runs, and closes it afterwards. If exactly one page tab of the registered origin is already on the registered page, it reuses that tab as it is (never navigated, no request interception: the wrapper still gates the script) and never closes it; in every other case (none, several, or a tab on another page) it opens a tab of its own (with `"focus": true` in its registry entry the tab also sees itself visible and focused, for single-page apps that do not render in the background; off by default), closes it afterwards and touches none of the others. Either way it returns `{"read": name, "data": {...}}` with only the declared fields: integers, booleans and strings from a closed list (`enum`), never free page text. Errors: `browser_read_not_registered`, `browser_read_invalid`, `browser_read_changed` (the script changed since it was registered: nothing runs), `browser_unavailable`, `browser_scope_denied`, `browser_read_refused` (the script reported a registered refusal such as an expired session, as `<read>: <code>`), `browser_read_failed` |
 | `action.run` | A3 | The skill and action are registered **and** the mandate registered for that skill is live. A skill registered without a mandate is refused; a caller-supplied mandate is only accepted if it equals the registered one |
 
 `next_occurrences` lists upcoming nominal times. Separately, `start_windows`
@@ -173,8 +173,13 @@ Browser reads are opt-in the same way, listed in `<runtime>/mcp/browser-reads.js
                    "sha256": "<sha256 of that file>",
                    "fields": {"status": {"type": "string", "enum": ["active"]},
                               "unread": {"type": "integer"}},
-                   "refusals": ["session_expired"]}}
+                   "refusals": ["session_expired"],
+                   "focus": false}}
 ```
+
+`focus` is optional (default `false`). Set it to `true` only for a read whose page does not
+render in a background tab (LinkedIn Messaging); it applies to the tab Solar opens, never to
+one of yours.
 
 The script is a function expression owned by the planet (the answer always comes back as
 `{"read": name, "data": {...fields}}`). String fields must declare an `enum`, so page text cannot leave, and the
@@ -228,25 +233,40 @@ Outside, and said plainly rather than disguised:
   registration is the authorization**. Solar pins the script by digest, refuses other
   origins in two places (the navigation and the wrapper) in the tab it opens, and lets
   out only declared fields (strings from a closed list), but it does not verify that the
-  script only reads. In a tab that was already open and is reused, only the wrapper
-  checks the origin, before the script runs; nothing intercepts requests there, so the
-  script runs in the user's live session and can leave that tab on another page. The
-  read reports `browser_scope_denied` only if a poll finds the page loaded on another
-  origin; a move that starts after the last poll of the read (the third stable result
-  ends it) goes unreported. It reports `browser_read_failed` if the read does not settle
-  before the deadline, and it does not undo the move. The script is JavaScript running
-  in the logged-in session: it runs on each poll that finds the page on the registered
-  origin, until three identical results in a row settle the read (in the user's live
-  session when the tab is reused), and it can click, type or call `fetch` or `POST` to
-  any origin, and the interception sees document requests only, not other requests or
-  websockets. Review a script before registering its digest; a changed script stops
-  running until it is registered again. Solar does
-  not stop a process running as the user from using the browser's local debugging
-  port, and it relies on Chrome to honour the paused-request protocol. If the read
-  tab cannot be confirmed closed and the debugging connection is then dropped, Chrome
-  may release a request that was still paused; the read reports `browser_unavailable`
-  and first stops the load and blanks the tab, which narrows that window but cannot
-  close it (the debugging protocol has no block that survives a lost connection);
+  script only reads. On a tab that was already open on the registered page and is reused:
+  - only the wrapper gates the script (origin); nothing intercepts requests there. Solar
+    never navigates or closes that tab. A tab on another page of the origin is not
+    reused: the read opens a tab of its own instead;
+  - which tab counts as already on the registered page is decided from the browser's tab
+    list: an empty path and `/` compare equal, Chrome pathname rules apply (`.` / `..`, also
+    percent-encoded; empty segments from `//` kept), raw spaces, non-ASCII characters and
+    `\` equal their percent-encoded or `/` forms (`/café` is `/caf%C3%A9`), `/` and `/?`
+    are different pages, and a fragment alone is not another page. With two tabs on the
+    page none is reused: the read opens a tab of its own;
+  - the tab list can be stale, so a user move between listing and reading can still race:
+    if the tab is then on another origin the read reports `browser_scope_denied`, and on the
+    same origin the owner's script runs there and may report a registered refusal;
+  - the script runs in the user's live session and can leave that tab on another page
+    after the read (a tab of Solar's own is closed afterwards, so it cannot leave you on
+    another page). The read reports `browser_scope_denied` only if a poll finds the page
+    loaded on another origin; a move that starts after the last poll of the read (the third
+    stable result ends it) goes unreported. It reports `browser_read_failed` if the read does
+    not settle before the deadline, and it does not undo the move. The script is JavaScript
+    running in the logged-in session: it runs on each poll where the page is on the
+    registered origin, until three identical results in a row settle the read (in the user's
+    live session when the tab is reused), and it can click, type or call `fetch` or `POST`
+    to any origin, and the interception (only on a tab Solar opened) sees document requests
+    only, not other requests or websockets;
+  - the tab of Solar's own can open a second session in an application that allows only one
+    at a time; Solar cannot know that.
+- review a script before registering its digest; a changed script stops running until it
+  is registered again. Solar does not stop a process running as the user from using the
+  browser's local debugging port, and it relies on Chrome to honour the paused-request
+  protocol. If the read tab cannot be confirmed closed and the debugging connection is
+  then dropped, Chrome may release a request that was still paused; the read reports
+  `browser_unavailable` and first stops the load and blanks the tab, which narrows that
+  window but cannot close it (the debugging protocol has no block that survives a lost
+  connection);
 - the `.env` of a planet is the planet's. Solar does not mediate it.
 
 ## Runtime dependencies

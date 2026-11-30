@@ -14,17 +14,26 @@ depend on the first (a reused tab has only the second):
 2. The read. The wrapper checks `location.origin` before it runs the script, so a page
    on any other origin returns nothing but its origin.
 
-The script's answer is never passed through as it is: only the declared fields, with their
-declared types, leave this module. A script that changed since it was registered is refused.
+Only the declared fields, with their declared types, leave this module. A script that
+changed since it was registered is refused.
 
 The browser is the shared Solar runtime (`solar-browser`): started and stopped
 through `ensure_browser.sh`, never launched here. A tab this module opens is closed (before
 the debugging socket is dropped) afterwards. When exactly one page tab of the registered
-origin is already open, the read attaches to it as it is (no navigation, no request
-interception: only the wrapper's origin check applies) and never closes it; several are
-refused with `browser_tab_ambiguous`, and none means a tab of its own. Reads are
-serialized with a file lock under one absolute deadline that reserves time for cleanup; a
-browser this read started is stopped only when no other tab is left in it.
+origin is already on the registered page, the read attaches to it as it is (no request
+interception: only the wrapper's checks apply) and never navigates or closes it. In every
+other case (no such tab, or several) it opens a tab of its own and closes it afterwards, so
+the user's tabs are never navigated. A read whose registry entry says `"focus": true`
+gets focus emulation on that tab of its own (it sees itself visible and focused): a tab
+opened over the debugging protocol is in the background, and some single-page apps then do
+not render. Off by default; only the owner's registry turns it on. Page identity compares URLs the way Chrome
+normalizes them (fragment ignored; empty path equals `/`; literal and percent-encoded
+`.` / `..` collapsed; empty path segments from `//` kept; raw spaces, non-ASCII characters
+and `\\` equal their percent-encoded or `/` forms; `/` and `/?` stay different pages).
+Settlement counts identical script answers on the registered origin once the script
+has been allowed to run. Reads are serialized with a file lock under one absolute deadline
+that reserves time for cleanup; a browser this read started is stopped only when no other
+tab is left in it.
 """
 from __future__ import annotations
 
@@ -42,7 +51,7 @@ import threading
 import time
 import urllib.error
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import urldefrag, urlsplit
 
 from mcp_context import OperationError
 
@@ -53,18 +62,22 @@ _MAX_SCRIPT = 32 * 1024
 _MAX_FIELDS = 16
 
 # The wrapper. The script is the owner's pinned function expression; it only runs once the
-# page is on the registered origin. `__SCRIPT__` is substituted last so its text is never rescanned.
+# page is on the registered origin. `__SCRIPT__` is substituted last so its text is never
+# rescanned.
 _WRAPPER = r"""(() => {
   const origin = location.origin;
-  if (origin !== __ORIGIN__) { return {origin: origin, data: null}; }
+  const href = location.href;
+  if (origin !== __ORIGIN__) { return {origin: origin, href: href, data: null}; }
   const read = (__SCRIPT__
   );
-  return {origin: origin, data: read()};
+  return {origin: origin, href: href, data: read()};
 })()"""
 
 
 def read_expression(origin: str, script: str) -> str:
-    return _WRAPPER.replace("__ORIGIN__", json.dumps(origin)).replace("__SCRIPT__", script)
+    return (_WRAPPER
+            .replace("__ORIGIN__", json.dumps(origin))
+            .replace("__SCRIPT__", script))
 
 
 _SCRIPTS = Path(__file__).resolve().parents[2] / "solar-browser" / "scripts"
@@ -195,6 +208,77 @@ class _Socket:
 def _origin_of(url: str) -> str:
     parts = urlsplit(url)
     return f"{parts.scheme}://{parts.netloc}" if parts.scheme and parts.netloc else url
+
+
+def _is_single_dot_segment(segment: str) -> bool:
+    """Literal `.` or a single percent-encoded dot (Chrome path rules)."""
+    return segment == "." or segment.lower() == "%2e"
+
+
+def _is_double_dot_segment(segment: str) -> bool:
+    """Literal `..` or any percent-encoded two-dot combination Chrome treats as `..`."""
+    lower = segment.lower()
+    return lower in ("..", ".%2e", "%2e.", "%2e%2e")
+
+
+def _canonicalize_path(raw_path: str) -> str:
+    """Pathname Chrome/`URL` would expose: keep `//` empties; collapse `.` / `..` (encoded too)."""
+    if not raw_path:
+        return "/"
+    path = raw_path if raw_path.startswith("/") else f"/{raw_path}"
+    segments = path.split("/")[1:]
+    out: list[str] = []
+    for index, segment in enumerate(segments):
+        last = index == len(segments) - 1
+        if _is_single_dot_segment(segment):
+            if last:
+                out.append("")
+            continue
+        if _is_double_dot_segment(segment):
+            if out:
+                out.pop()
+            if last:
+                out.append("")
+            continue
+        out.append(segment)
+    if not out:
+        return "/"
+    return "/" + "/".join(out)
+
+
+# Characters Chrome percent-encodes in a path or query when they appear raw (WHATWG URL
+# path/query percent-encode sets for special schemes). Existing `%xx` escapes are left as given.
+_RAW_PATH_UNSAFE = re.compile(r"[\x00-\x20\x7f-\U0010ffff\"<>`{}]")
+_RAW_QUERY_UNSAFE = re.compile(r"[\x00-\x20\x7f-\U0010ffff\"<>']")
+
+
+def _percent_encode_raw(text: str, unsafe: "re.Pattern[str]") -> str:
+    return unsafe.sub(lambda m: "".join(f"%{b:02X}" for b in m.group(0).encode("utf-8")), text)
+
+
+def _page_identity(url: str) -> tuple:
+    """Browser-facing page key for reuse decisions (not for rewriting navigate targets).
+
+    Fragments are ignored. An empty path and `/` compare equal. Path canonicalization follows
+    Chrome/`URL` pathname rules (empty segments from `//` kept; literal and percent-encoded
+    `.` / `..` collapsed; raw spaces, non-ASCII and `\\` normalized like Chrome). Host/port
+    casing beyond what `prepare()` already requires is left alone: registrations must already
+    be a bare https origin matching the page URL's netloc.
+    """
+    bare = urldefrag(url or "").url
+    parts = urlsplit(bare)
+    # Chrome treats `\` as `/` in https paths and encodes raw spaces and non-ASCII characters,
+    # so `/café` and `/caf%C3%A9` (or `/a b` and `/a%20b`) are the same page.
+    path = _percent_encode_raw(parts.path.replace("\\", "/") or "/", _RAW_PATH_UNSAFE)
+    query = _percent_encode_raw(parts.query, _RAW_QUERY_UNSAFE)
+    # `/` and `/?` differ in Chrome (the second keeps an empty search); urlsplit drops that `?`.
+    has_query = "?" in bare
+    return (parts.scheme, parts.netloc, _canonicalize_path(path), has_query, query)
+
+
+def _same_page(left: str, right: str) -> bool:
+    """Whether two URLs name the same page, so a tab already on it can be reused."""
+    return _page_identity(left) == _page_identity(right)
 
 
 class _Page:
@@ -566,6 +650,9 @@ def prepare(name: str, registry: dict, root: Path) -> dict:
     if (not isinstance(refusals, list) or len(refusals) > _MAX_FIELDS
             or not all(isinstance(r, str) and _NAME.fullmatch(r) for r in refusals)):
         raise _invalid("refusals must be a list of up to 16 plain names")
+    focus = entry.get("focus", False)
+    if not isinstance(focus, bool):
+        raise _invalid("focus must be true or false")
     pin = entry.get("sha256")
     if not (isinstance(pin, str) and re.fullmatch(r"[0-9a-f]{64}", pin)):
         raise _invalid("sha256 must be the 64-hex digest of the script file")
@@ -580,7 +667,7 @@ def prepare(name: str, registry: dict, root: Path) -> dict:
         raise OperationError("browser_read_changed",
                              f"The script of {name} changed since the owner registered it; nothing ran")
     return dict(name=name, origin=origin, url=url, script=raw.decode("utf-8"), fields=fields,
-                refusals=refusals, root=base)
+                refusals=refusals, focus=focus, root=base)
 
 
 def _shape(data: dict, fields: dict) -> dict:
@@ -614,7 +701,7 @@ def scoped_read(entry: dict, deadline: float = _READ_DEADLINE, poll: float = _PO
     `deadline` is absolute for the whole call and includes the cleanup; `poll` exists for tests.
     The operation passes nothing.
     """
-    origin, expression = entry["origin"], read_expression(entry["origin"], entry["script"])
+    origin = entry["origin"]
     begun = time.monotonic()
     limit = begun + deadline - min(_CLEANUP_SECONDS, deadline * 0.25)    # the work; the rest is cleanup
     remaining = lambda: limit - time.monotonic()  # noqa: E731
@@ -633,14 +720,16 @@ def scoped_read(entry: dict, deadline: float = _READ_DEADLINE, poll: float = _PO
                 raise OperationError("browser_unavailable", "The Solar browser could not be started")
             started_here = True
         existing = _origin_tabs(endpoint, origin, max(remaining(), 0.2))
-        if len(existing) > 1:
-            raise OperationError("browser_tab_ambiguous",
-                                 "More than one tab of the registered origin is open; close the extra ones")
-        reused = bool(existing)
+        # Exactly one tab already on the registered page: reuse it as it is (no navigation, never
+        # closed). Any other case (none, several, or a tab on another page): a tab of our own,
+        # created and closed here. The user's tabs are never navigated, and the read never fails
+        # for that.
+        same = [tab for tab in existing if _same_page(tab.get("url") or "", entry["url"])]
+        reused = len(same) == 1
         try:
             if reused:
                 target = None    # never ours: it is not closed, only detached from
-                url = existing[0]["webSocketDebuggerUrl"]
+                url = same[0]["webSocketDebuggerUrl"]
             else:
                 target = _http(f"{endpoint}/json/new?about:blank", method="PUT", timeout=max(remaining(), 0.2))
                 url = target["webSocketDebuggerUrl"]
@@ -651,6 +740,12 @@ def scoped_read(entry: dict, deadline: float = _READ_DEADLINE, poll: float = _PO
         page = _Page(_Socket(url, min(10.0, max(remaining(), 0.5))), origin)
         if not reused:
             page.call("Page.enable", until=limit)
+            if entry.get("focus"):
+                # Opt-in, per read. A tab opened over CDP sits in the background
+                # (`visibilityState` hidden) and some single-page apps then never render their
+                # list. Focus emulation makes the page see itself visible and focused without
+                # taking the user's real focus. Only the owner's registry turns it on.
+                page.call("Emulation.setFocusEmulationEnabled", {"enabled": True}, until=limit)
             page.call("Fetch.enable", {"patterns": [{"urlPattern": "*", "resourceType": "Document",
                                                      "requestStage": "Request"}]}, until=limit)
             navigated = page.call("Page.navigate", {"url": entry["url"]}, until=limit)
@@ -658,6 +753,7 @@ def scoped_read(entry: dict, deadline: float = _READ_DEADLINE, poll: float = _PO
                 if page.denied:
                     raise _denied()
                 raise OperationError("browser_read_failed", "The page could not be loaded")
+        expression = read_expression(origin, entry["script"])
         last, stable, reached = None, 0, False
         while remaining() > 0:
             page.pump(min(poll, max(remaining(), 0)), limit)   # still deciding paused requests
@@ -678,8 +774,9 @@ def scoped_read(entry: dict, deadline: float = _READ_DEADLINE, poll: float = _PO
                 raise OperationError("browser_scope_denied",
                                      "The page left the registered origin; nothing was read")
             data = value.get("data")
+            # `data` is null, or not ready, while the page loads or is not on the origin.
             if not isinstance(data, dict) or data.get("ready") is not True:
-                last, stable = None, 0     # still loading
+                last, stable = None, 0     # still loading, or script not invoked yet
                 continue
             refused = data.get("refused")
             if refused is not None:
