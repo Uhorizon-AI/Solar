@@ -558,12 +558,25 @@ def test_several_tabs_of_the_origin_get_a_tab_of_their_own_and_none_is_touched(e
     assert fake.created and fake.closed == ["tab-1"]    # only ours is closed
     assert fake.navigated == [ENTRY["url"]]
     assert "Fetch.enable" in fake.methods
-    # our background tab is made to see itself visible and focused (SPAs do not render hidden)
-    assert "Emulation.setFocusEmulationEnabled" in fake.methods
+    assert "Emulation.setFocusEmulationEnabled" not in fake.methods   # focus is opt-in per read
     commanded = {target for target, method in fake.methods_by_target
-                 if method in ("Page.navigate", "Runtime.evaluate", "Fetch.enable",
-                               "Emulation.setFocusEmulationEnabled")}
+                 if method in ("Page.navigate", "Runtime.evaluate", "Fetch.enable")}
     assert commanded == {"tab-1"}    # user sockets never receive commands
+
+
+def test_focus_emulation_is_applied_to_our_own_tab_only_when_the_read_asks_for_it(endpoint):
+    fake = endpoint([ready(1)])
+    user_tab(fake, "user-1")
+    user_tab(fake, "user-2")
+    browser_read.scoped_read(dict(ENTRY, focus=True), deadline=3.0, poll=0)
+    assert [t for t, m in fake.methods_by_target if m == "Emulation.setFocusEmulationEnabled"] == ["tab-1"]
+
+
+def test_focus_emulation_is_never_sent_to_a_reused_tab(endpoint):
+    fake = endpoint([ready(1)])
+    user_tab(fake)
+    browser_read.scoped_read(dict(ENTRY, focus=True), deadline=3.0, poll=0)
+    assert "Emulation.setFocusEmulationEnabled" not in fake.methods
 
 
 def test_a_tab_of_another_origin_or_kind_is_not_reused(endpoint):
@@ -756,6 +769,8 @@ def test_a_script_that_changed_after_registration_is_refused_and_never_runs(sola
     dict(fields={"t": {"type": "string", "enum": ["a\nb"]}}),
     dict(fields={"t": {"type": "integer", "enum": [-1]}}),
     dict(fields={"t": {"type": "integer", "enum": [10**9 + 1]}}),
+    dict(focus="yes"),                                          # focus is a boolean
+    dict(focus=1),
     dict(refusals="session_expired"),                           # must be a list
     dict(refusals=["has space"]),
     dict(refusals=[5]),

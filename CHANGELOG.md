@@ -8,7 +8,7 @@ The format is based on Keep a Changelog.
 
 ### Changed
 - mcp: `browser.read` reuses a tab of the registered origin only when exactly one is already on the registered page (fragment ignored, Chrome pathname rules), and then as it is: it is never navigated, stamped or closed. In every other case (none, several, or a tab on another page) it opens a tab of its own and closes it afterwards, so a user's tab is never taken to another page. `browser_tab_ambiguous` is retired.
-- mcp: the tab of its own that `browser.read` opens enables focus emulation, so it reports itself visible and focused; as a background tab it stayed hidden and single-page apps such as LinkedIn Messaging never rendered their list (`inbox_not_loaded`).
+- mcp: a registered browser read can set `"focus": true` (optional boolean, default `false`) in `browser-reads.json`; the tab of its own that `browser.read` opens then enables focus emulation and reports itself visible and focused. A background tab can leave single-page apps such as LinkedIn Messaging without their list (`inbox_not_loaded`). Off by default, never applied to a reused tab, and only the owner's registry turns it on.
 
 ## [0.65.0] - 2026-11-26
 

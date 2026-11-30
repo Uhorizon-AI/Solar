@@ -23,9 +23,10 @@ the debugging socket is dropped) afterwards. When exactly one page tab of the re
 origin is already on the registered page, the read attaches to it as it is (no request
 interception: only the wrapper's checks apply) and never navigates or closes it. In every
 other case (no such tab, or several) it opens a tab of its own and closes it afterwards, so
-the user's tabs are never navigated. That tab is made to see itself visible and focused
-(focus emulation): a tab opened over the debugging protocol is in the background, and
-single-page apps then do not render. Page identity compares URLs the way Chrome
+the user's tabs are never navigated. A read whose registry entry says `"focus": true`
+gets focus emulation on that tab of its own (it sees itself visible and focused): a tab
+opened over the debugging protocol is in the background, and some single-page apps then do
+not render. Off by default; only the owner's registry turns it on. Page identity compares URLs the way Chrome
 normalizes them (fragment ignored; empty path equals `/`; literal and percent-encoded
 `.` / `..` collapsed; empty path segments from `//` kept; raw spaces, non-ASCII characters
 and `\\` equal their percent-encoded or `/` forms; `/` and `/?` stay different pages).
@@ -649,6 +650,9 @@ def prepare(name: str, registry: dict, root: Path) -> dict:
     if (not isinstance(refusals, list) or len(refusals) > _MAX_FIELDS
             or not all(isinstance(r, str) and _NAME.fullmatch(r) for r in refusals)):
         raise _invalid("refusals must be a list of up to 16 plain names")
+    focus = entry.get("focus", False)
+    if not isinstance(focus, bool):
+        raise _invalid("focus must be true or false")
     pin = entry.get("sha256")
     if not (isinstance(pin, str) and re.fullmatch(r"[0-9a-f]{64}", pin)):
         raise _invalid("sha256 must be the 64-hex digest of the script file")
@@ -663,7 +667,7 @@ def prepare(name: str, registry: dict, root: Path) -> dict:
         raise OperationError("browser_read_changed",
                              f"The script of {name} changed since the owner registered it; nothing ran")
     return dict(name=name, origin=origin, url=url, script=raw.decode("utf-8"), fields=fields,
-                refusals=refusals, root=base)
+                refusals=refusals, focus=focus, root=base)
 
 
 def _shape(data: dict, fields: dict) -> dict:
@@ -736,11 +740,12 @@ def scoped_read(entry: dict, deadline: float = _READ_DEADLINE, poll: float = _PO
         page = _Page(_Socket(url, min(10.0, max(remaining(), 0.5))), origin)
         if not reused:
             page.call("Page.enable", until=limit)
-            # A tab opened over CDP sits in the background (`visibilityState` hidden), and
-            # single-page apps such as LinkedIn Messaging then never render their list. Focus
-            # emulation makes the page see itself visible and focused without taking the
-            # user's real focus.
-            page.call("Emulation.setFocusEmulationEnabled", {"enabled": True}, until=limit)
+            if entry.get("focus"):
+                # Opt-in, per read. A tab opened over CDP sits in the background
+                # (`visibilityState` hidden) and some single-page apps then never render their
+                # list. Focus emulation makes the page see itself visible and focused without
+                # taking the user's real focus. Only the owner's registry turns it on.
+                page.call("Emulation.setFocusEmulationEnabled", {"enabled": True}, until=limit)
             page.call("Fetch.enable", {"patterns": [{"urlPattern": "*", "resourceType": "Document",
                                                      "requestStage": "Request"}]}, until=limit)
             navigated = page.call("Page.navigate", {"url": entry["url"]}, until=limit)
