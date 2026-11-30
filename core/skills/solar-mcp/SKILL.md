@@ -235,19 +235,20 @@ Outside, and said plainly rather than disguised:
   out only declared fields (strings from a closed list), but it does not verify that the
   script only reads. On a tab that was already open on the registered page and is reused:
   - only the wrapper gates the script (origin); nothing intercepts requests there. Solar
-    never navigates, stamps or closes that tab. A tab on another page of the origin is not
+    never navigates or closes that tab. A tab on another page of the origin is not
     reused: the read opens a tab of its own instead;
   - which tab counts as already on the registered page is decided from the browser's tab
     list: an empty path and `/` compare equal, Chrome pathname rules apply (`.` / `..`, also
     percent-encoded; empty segments from `//` kept), raw spaces, non-ASCII characters and
     `\` equal their percent-encoded or `/` forms (`/café` is `/caf%C3%A9`), `/` and `/?`
-    are different pages, and a fragment alone is not another page. Two tabs on the page are
-    ambiguous: the read opens a tab of its own;
+    are different pages, and a fragment alone is not another page. With two tabs on the
+    page none is reused: the read opens a tab of its own;
   - the tab list can be stale, so a user move between listing and reading can still race:
     if the tab is then on another origin the read reports `browser_scope_denied`, and on the
     same origin the owner's script runs there and may report a registered refusal;
   - the script runs in the user's live session and can leave that tab on another page
-    after the read. The read reports `browser_scope_denied` only if a poll finds the page
+    after the read (a tab of Solar's own is closed afterwards, so it cannot leave you on
+    another page). The read reports `browser_scope_denied` only if a poll finds the page
     loaded on another origin; a move that starts after the last poll of the read (the third
     stable result ends it) goes unreported. It reports `browser_read_failed` if the read does
     not settle before the deadline, and it does not undo the move. The script is JavaScript
@@ -255,7 +256,9 @@ Outside, and said plainly rather than disguised:
     registered origin, until three identical results in a row settle the read (in the user's
     live session when the tab is reused), and it can click, type or call `fetch` or `POST`
     to any origin, and the interception (only on a tab Solar opened) sees document requests
-    only, not other requests or websockets.
+    only, not other requests or websockets;
+  - the tab of Solar's own can open a second session in an application that allows only one
+    at a time; Solar cannot know that.
 - review a script before registering its digest; a changed script stops running until it
   is registered again. Solar does not stop a process running as the user from using the
   browser's local debugging port, and it relies on Chrome to honour the paused-request

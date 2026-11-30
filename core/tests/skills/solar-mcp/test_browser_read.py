@@ -817,28 +817,14 @@ def served(tmp_path):
     server.shutdown()
 
 
-def run_expression(expression, dom, tmp_path, origin, prelude=""):
+def run_expression(expression, dom, tmp_path, origin):
     (tmp_path / "p.html").write_text(
-        f"<body>{dom}<script>{prelude}\ndocument.title=JSON.stringify({expression})"
+        f"<body>{dom}<script>document.title=JSON.stringify({expression})"
         f";document.body.setAttribute('data-r',document.title)</script></body>")
     out = subprocess.run([CHROME, "--headless", "--no-first-run", f"--user-data-dir={tmp_path/'u'}",
                           "--dump-dom", f"{origin}/p.html"], capture_output=True, text=True, timeout=30).stdout
     raw = out.split("data-r=\"", 1)[1].split("\">", 1)[0].replace("&quot;", '"')
     return json.loads(raw)
-
-
-def run_wrapper_in_node(expression, *, origin, href, prelude=""):
-    """Observable wrapper execution without Chrome (notserial): origin gate only."""
-    script = (
-        f"const location = {{ origin: {json.dumps(origin)}, href: {json.dumps(href)} }};\n"
-        f"const window = globalThis;\n"
-        f"{prelude}\n"
-        f"const got = {expression};\n"
-        f"process.stdout.write(JSON.stringify(got));\n"
-    )
-    done = subprocess.run(["node", "-e", script], capture_output=True, text=True, timeout=10)
-    assert done.returncode == 0, done.stderr
-    return json.loads(done.stdout)
 
 
 SAMPLE_SCRIPT = """() => {

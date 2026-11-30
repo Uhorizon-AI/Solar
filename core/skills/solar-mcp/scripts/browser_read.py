@@ -774,8 +774,7 @@ def scoped_read(entry: dict, deadline: float = _READ_DEADLINE, poll: float = _PO
                 raise OperationError("browser_scope_denied",
                                      "The page left the registered origin; nothing was read")
             data = value.get("data")
-            # Wrapper returns data:null while the marked pre-navigate document remains or
-            # off-origin; same-origin redirects after the document changes may settle.
+            # `data` is null, or not ready, while the page loads or is not on the origin.
             if not isinstance(data, dict) or data.get("ready") is not True:
                 last, stable = None, 0     # still loading, or script not invoked yet
                 continue
