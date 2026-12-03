@@ -163,3 +163,5 @@ the runtime and points to `<subtasks>`. Its legacy `--parent-task-id` and
 `--subtask-key` route is also refused, instead of creating nonexecutable rows.
 `SOLAR_TASK_ID` identifies the currently executing task alongside
 `SOLAR_TASK_TOKEN`; neither variable alone grants approval or authorizes a child.
+
+The native approval shows the complete writing policy and exact child instructions. A redundant Markdown heading equal to the child title is rejected because the executable definition would strip it. For `task.update`, supply matching parent `object`/`scope`/`effect` and covering `access_policy` in the same call when attaching a policy to a parent that does not already have them; read its current `row_version` first.

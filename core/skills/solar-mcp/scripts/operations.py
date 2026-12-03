@@ -429,8 +429,9 @@ def _writing_policy_fields(merged: dict, arguments: dict) -> dict:
             if (len(template["title"]) > 120 or "\n" in template["title"] or "\r" in template["title"]
                     or len(template["instructions"]) > 8000
                     or template["title"] != template["title"].strip()
-                    or template["instructions"] != template["instructions"].strip()):
-                raise solar_state.FormatError("writing templates must fit the subtask parser and have no surrounding whitespace")
+                    or template["instructions"] != template["instructions"].strip()
+                    or solar_state.definition_text(template["instructions"], template["title"]) != template["instructions"]):
+                raise solar_state.FormatError("writing templates must fit the subtask parser and preserve their exact executable definition (no surrounding whitespace or redundant title heading)")
         text = solar_state.canonical_policy_text("subtask_policy", policy)
         effective = {key: solar_state.value_of(str(value)) for key, value in merged.items()}
         effective["subtask_policy"] = text
@@ -1106,7 +1107,7 @@ _WRITING_SUBTASK_POLICY = {
                    "workspace and be covered by the parent's write access_policy and resources. Parent object/scope/effect "
                    "must match. Native macOS writer/provider limits apply. Cannot combine with ask/review/review_batch, "
                    "state_home or a restricted/local executor. Provider configuration is inherited. A material edit "
-                   "withdraws approval; task.approve and task.authorize_run are required before execution.",
+                   "withdraws approval; queue/approve content, then task.authorize_run before execution.",
     "examples": [dict(version=2, max_children=1, providers=["claude"],
                       object="local report", scope="Write the approved report", effect="Local report file",
                       templates=[dict(key="report", title="Report", instructions="Write the approved local report.", inputs=[])],

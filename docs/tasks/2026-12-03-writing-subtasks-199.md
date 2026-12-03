@@ -126,9 +126,14 @@ solar client sync
 Writing regression tests, provider argv boundary tests and skill package validation passed with isolated runtimes and executable client doubles. They cover prompt/parser/materialization round trips, omitted/empty/whitespace/null providers with pinned and automatic parents, fallback bounded by approved providers, revocation between attempts, absence of Solar conversational inputs/writes, literal dash-prefixed prompts, workspace paths containing spaces, and all four native client argv contracts. Full state/router and published CI outcomes are recorded in PR #200 against its final SHA. The development checkout is not the installed runtime.
 
 
+## Native consent and executable templates
+
+Native create, approve, authorize-run and requeue summaries show the full v2 policy, including every exact child instruction, provider ceiling and write ceiling. Policy-only edits display both versions and identify approval withdrawal. Templates whose instructions would be normalized by `definition_text` (for example a redundant same-title Markdown heading) are rejected before create/update stores anything. English/Spanish confirmation regressions distinguish child-only edits beyond the ordinary instruction excerpt.
+
 ## Real MCP validation, 2026-12-03
 
 - Preparation: registered `task.create` over JSON-RPC stdio against the implementation checkout at `ef8b8366ec04c138b045cec44838654b7a1e10e2`; the installed worker remained `fe495e9`. No global installation update or direct state injection was used.
+- Version boundary: subsequent changes add the exact-definition rejection and full native consent display; the successful live template is unaffected. The live run demonstrates preparation and execution at the versions above, not a second live execution of the later consent renderer. Automated regression tests cover those later changes.
 - Parent: `48a6583d-78be-42d9-a2bc-ebd8e083e24e`, one-off, approved one-child writing policy, explicit Claude provider, no notifications.
 - Execution: native `task.authorize_run` confirmation was accepted. The initial confirmation had timed out without executing; the same prepared task was authorized, not duplicated.
 - Child: `b1e135a4-ff47-4eca-96e6-eb5e04a2a916`, completed under derived parent authority. The parent declared it through `<subtasks>`, parked, resumed after completion and synthesized the child result; parent status is `completed`.

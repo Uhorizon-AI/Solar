@@ -105,7 +105,9 @@ def operation_contract(name: str) -> dict:
                              provider="claude", access_policy=dict(mode="write", scopes=["/physical/workspace"], resources=[]),
                              **{key: policy[key] for key in ("object", "scope", "effect")})
         else:
-            arguments.update(task_id="<task-id>", expected_row_version=1)
+            arguments.update(task_id="<task-id>", expected_row_version=1,
+                             access_policy=dict(mode="write", scopes=["/physical/workspace"], resources=[]),
+                             **{key: policy[key] for key in ("object", "scope", "effect")})
         contract["examples"] = [dict(operation=name, arguments=arguments)]
         contract["example_notes"] = ("Replace /physical/workspace with the physical workspace in both policies. "
                                      "For update, read the current task_id and row_version first; the effective parent "

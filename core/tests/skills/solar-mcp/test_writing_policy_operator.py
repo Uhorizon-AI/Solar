@@ -247,3 +247,60 @@ def test_edit_cannot_invalidate_an_authorized_writing_parent(writer_args, field,
                                               **{field: value}))
     assert error and body['code'] == 'subtask_policy_invalid'
     assert stored(made['id']) == before
+
+
+@pytest.mark.parametrize('operation', ['task.create', 'task.update'])
+def test_template_heading_must_preserve_exact_executable_definition(writer_args, operation):
+    policy = copy.deepcopy(writer_args['subtask_policy'])
+    policy['templates'][0]['instructions'] = '# Report\n\nWrite the approved report marker.'
+    if operation == 'task.create':
+        args = dict(writer_args, subtask_policy=policy)
+    else:
+        made = run('task.create', writer_args)
+        original = stored(made['id'])
+        args = dict(task_id=made['id'], expected_row_version=original['row_version'], subtask_policy=policy)
+    body, error = execute(operation, args)
+    assert error and body['code'] == 'subtask_policy_invalid', body
+    if operation == 'task.update':
+        assert stored(made['id']) == original
+
+
+@pytest.mark.parametrize('lang', ['en', 'es'])
+def test_native_confirmation_shows_complete_child_policy_and_material_edit(writer_args, lang):
+    import approval_text
+    policy = writer_args['subtask_policy']
+    policy['templates'][0]['instructions'] = 'Write ' + 'a' * 600 + ' first-marker'
+    made = run('task.create', dict(writer_args, queue=True))
+    args = dict(task_id=made['id'], expected_row_version=made['row_version'])
+    before = approval_text.render('task.authorize_run', args, seconds=120, lang=lang)[0]
+    for value in ('max_children', 'providers', 'claude', 'max_access', 'templates', 'first-marker'):
+        assert value in before
+    changed = copy.deepcopy(policy)
+    changed['templates'][0]['instructions'] = changed['templates'][0]['instructions'].replace('first-marker', 'second-marker')
+    edit = dict(args, subtask_policy=changed)
+    message = approval_text.render('task.update', edit, seconds=120, lang=lang)[0]
+    assert 'first-marker' in message and 'second-marker' in message
+    assert approval_text.COPY[lang]['update_queued_material'] in message
+    result = run('task.update', edit)
+    queued = run('task.approve', dict(task_id=made['id'], expected_row_version=result['row_version']))
+    after = approval_text.render('task.authorize_run', dict(args, expected_row_version=queued['row_version']), seconds=120, lang=lang)[0]
+    assert before != after and 'second-marker' in after and 'first-marker' not in after
+
+
+@pytest.mark.parametrize('bad', ['null', 'state-home'])
+def test_unsupported_policy_modes_are_refused_at_mcp(writer_args, bad):
+    if bad == 'null': writer_args['subtask_policy'] = None
+    else: writer_args['state_home'] = 'reports'
+    body, error = execute('task.create', writer_args)
+    assert error and body['code'] in ('invalid_arguments', 'state_home_invalid', 'subtask_policy_invalid'), body
+
+
+def test_queued_writer_rename_keeps_approval(writer_args):
+    made = run('task.create', dict(writer_args, queue=True))
+    run('task.authorize_run', dict(task_id=made['id'], expected_row_version=made['row_version']))
+    before = stored(made['id'])
+    result = run('task.update', dict(task_id=made['id'], expected_row_version=before['row_version'], title='Renamed writer'))
+    after = stored(made['id'])
+    assert result['status'] == 'queued'
+    for key in ('approved_digest', 'run_authorized_digest', 'approved_consent'):
+        assert dict(after['frontmatter'])[key] == dict(before['frontmatter'])[key]
