@@ -39,15 +39,24 @@ def test_create_approve_authorize_and_revision_are_available_through_mcp(writer_
         refused = store.task_claim_detail(made['id'], 'executor')
         assert not refused['claimed']
     run('task.authorize_run', dict(task_id=made['id'], expected_row_version=stored(made['id'])['row_version']))
+    with solar_state.session() as store:
+        authorized = store.task_claim_detail(made['id'], 'authorized-executor')
+        assert authorized['claimed'], authorized
+        store.task_complete(made['id'], token=authorized['token'])
     revision = run('task.create', dict(title='Writer revision', instructions='Same approved local report.',
                                       revises_task_id=made['id']))
     assert stored(revision['id'])['status'] == 'draft'
-    assert solar_state.parse_subtask_policy(solar_state.value_of(dict(stored(revision['id'])['frontmatter'])['subtask_policy'])) == writer_args['subtask_policy']
-    assert not stored(revision['id']).get('run_authorized_digest')
+    fields = dict(stored(revision['id'])['frontmatter'])
+    assert solar_state.parse_subtask_policy(solar_state.value_of(fields['subtask_policy'])) == writer_args['subtask_policy']
+    assert not any(solar_state.value_of(fields.get(key)) for key in
+                   ('approved_digest', 'run_authorized_digest', 'approved_consent'))
+    run('task.approve', dict(task_id=revision['id'], expected_row_version=revision['row_version']))
+    with solar_state.session() as store:
+        assert not store.task_claim_detail(revision['id'], 'unauthorized-revision')['claimed']
 
 
 @pytest.mark.parametrize('bad', ['v1', 'six', 'duplicate', 'alias', 'narrow', 'outside', 'read-parent',
-    'missing-access', 'resource', 'scope', 'provider', 'ask', 'long-title', 'whitespace'])
+    'missing-access', 'resource', 'scope', 'provider', 'ask', 'review', 'review-batch', 'long-title', 'whitespace'])
 def test_invalid_operator_policy_is_refused_without_creating_a_task(writer_args, solar_env, bad):
     args = copy.deepcopy(writer_args)
     policy = args['subtask_policy']
@@ -67,6 +76,11 @@ def test_invalid_operator_policy_is_refused_without_creating_a_task(writer_args,
     elif bad == 'scope': args['scope'] = 'different scope'
     elif bad == 'provider': policy['providers'] = ['codex']
     elif bad == 'ask': args['ask'] = {}
+    elif bad == 'review':
+        args['review'] = dict(profile='repository_readonly_v1', repository=str(solar_env.workspace), commit='0' * 40)
+    elif bad == 'review-batch':
+        args['review_batch'] = dict(repository=str(solar_env.workspace), commit='0' * 40,
+                                   reviews=[dict(key='read', title='Read', instructions='Read only.', provider='claude')])
     elif bad == 'long-title': policy['templates'][0]['title'] = 'x' * 121
     else: policy['templates'][0]['instructions'] += '\n'
     body, error = execute('task.create', args)
@@ -124,7 +138,7 @@ def test_attach_policy_to_an_existing_parent_via_update_and_docs_example(writer_
 
 @pytest.mark.parametrize('mismatch', [False, True])
 @pytest.mark.parametrize('automatic', [False, True])
-def test_mcp_parent_to_real_executor_child_and_synthesis(writer_args, solar_env, monkeypatch, mismatch, automatic):
+def test_mcp_parent_to_executor_child_and_synthesis(writer_args, solar_env, monkeypatch, mismatch, automatic):
     if automatic:
         writer_args.pop('provider')
     monkeypatch.setenv('SOLAR_ROUTER_PROVIDER_PRIORITY', 'claude')
@@ -221,3 +235,15 @@ def test_writer_cannot_be_changed_into_a_review_batch_in_place(writer_args, sola
                                               review_batch=batch))
     assert error and body['code'] == 'subtask_policy_invalid'
     assert stored(made['id'])['row_version'] == made['row_version']
+
+
+@pytest.mark.parametrize('field,value', [('provider', 'codex'), ('object', 'different object'),
+                                         ('scope', 'different scope'), ('effect', 'different effect')])
+def test_edit_cannot_invalidate_an_authorized_writing_parent(writer_args, field, value):
+    made = run('task.create', dict(writer_args, queue=True))
+    run('task.authorize_run', dict(task_id=made['id'], expected_row_version=made['row_version']))
+    before = stored(made['id'])
+    body, error = execute('task.update', dict(task_id=made['id'], expected_row_version=before['row_version'],
+                                              **{field: value}))
+    assert error and body['code'] == 'subtask_policy_invalid'
+    assert stored(made['id']) == before

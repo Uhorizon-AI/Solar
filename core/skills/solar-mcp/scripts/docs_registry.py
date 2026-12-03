@@ -108,8 +108,8 @@ def operation_contract(name: str) -> dict:
             arguments.update(task_id="<task-id>", expected_row_version=1)
         contract["examples"] = [dict(operation=name, arguments=arguments)]
         contract["example_notes"] = ("Replace /physical/workspace with the physical workspace in both policies. "
-                                     "For update, read the current task_id and row_version first; the stored parent "
-                                     "must already cover the policy's access and matching object/scope/effect. "
+                                     "For update, read the current task_id and row_version first; the effective parent "
+                                     "must cover the policy's access and matching object/scope/effect. "
                                      "Queue/approve content, then task.authorize_run before executing a writing parent.")
     if op.external_communication:
         contract["external_communication"] = True

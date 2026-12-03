@@ -44,9 +44,9 @@ Acceptance exercises a parent created through MCP, explicit authorization,
 `<subtasks>` declarations, a native-client double writing an isolated marker,
 and parent synthesis. Negative cases cover mismatched templates, narrower scope,
 missing parent coverage, material policy edits and fresh run authorization.
-A separate one-off real provider run through the updated MCP server is required;
-its task/result and marker digest are recorded in the PR. No release or merge is
-part of this validation.
+The one-off real provider run below completed through the updated MCP server.
+Its verified task/result and marker digest are attached to the PR. No release or
+merge is part of this validation.
 
 ## RFC decision: provider boundary
 
@@ -124,3 +124,14 @@ solar client sync
 ## Completion evidence
 
 Writing regression tests, provider argv boundary tests and skill package validation passed with isolated runtimes and executable client doubles. They cover prompt/parser/materialization round trips, omitted/empty/whitespace/null providers with pinned and automatic parents, fallback bounded by approved providers, revocation between attempts, absence of Solar conversational inputs/writes, literal dash-prefixed prompts, workspace paths containing spaces, and all four native client argv contracts. Full state/router and published CI outcomes are recorded in PR #200 against its final SHA. The development checkout is not the installed runtime.
+
+
+## Real MCP validation, 2026-12-03
+
+- Preparation: registered `task.create` over JSON-RPC stdio against the implementation checkout at `ef8b8366ec04c138b045cec44838654b7a1e10e2`; the installed worker remained `fe495e9`. No global installation update or direct state injection was used.
+- Parent: `48a6583d-78be-42d9-a2bc-ebd8e083e24e`, one-off, approved one-child writing policy, explicit Claude provider, no notifications.
+- Execution: native `task.authorize_run` confirmation was accepted. The initial confirmation had timed out without executing; the same prepared task was authorized, not duplicated.
+- Child: `b1e135a4-ff47-4eca-96e6-eb5e04a2a916`, completed under derived parent authority. The parent declared it through `<subtasks>`, parked, resumed after completion and synthesized the child result; parent status is `completed`.
+- Artifact: `issue-199-mcp-validation-84a68aaa43cb.txt`, relative to the workspace root. Independently read after completion: exactly `solar-199-mcp-e2e-ok` plus one newline (21 bytes).
+- SHA-256: `dff5b7588a20d1fd3bf8bbf98e5ecaad1c1ad58bc1bc593dc87bd0741f80cef8`.
+- No child external delivery, merge or release occurred. This real run is distinct from the integration tests, whose provider and lifecycle boundaries use isolated doubles.

@@ -94,7 +94,10 @@ withdraws both content approval and run authorization. Reapprove and authorize i
 again before execution. Effective fields are revalidated on every edit, so
 changing access or provider cannot leave an uncovered policy. A revision of a
 writing parent retains its bounded policy and starts without authorization.
-The parent must already cover an attached policy when using `task.update`.
+The effective parent must cover an attached policy when using `task.update`;
+access and policy can be changed together in that same material edit. Removal
+via `null` is not supported; keep a bounded policy in revisions or create a new
+ordinary task without a policy.
 
 Example (replace `/physical/workspace` in both access declarations):
 
