@@ -335,11 +335,18 @@ class BaseProvider(ABC):
         """Default: single chunk via run(). Override for real streaming."""
         yield self.run(prompt, review=review, state_home=state_home)
 
-    def run(self, prompt: str, *, review=None, state_home: Optional[str] = None) -> str:
+    def run(self, prompt: str, *, review=None, state_home: Optional[str] = None,
+            literal_prompt: bool = False) -> str:
+        if literal_prompt and (review is not None or state_home is not None):
+            raise ValueError("a literal writing prompt cannot carry a review or state-home grant")
         if review is not None:
             return self.run_review(**review)
         timeout_sec = env_int("SOLAR_ROUTER_TIMEOUT_SEC", 300)
         cmd = self.get_cmd(prompt, state_home=state_home)
+        # A writing definition can start with '-'. Use the same literal separator
+        # as ask, after all native options and before the single prompt argument.
+        if literal_prompt and self.ask_separator() == ["--"] and "--" not in cmd[:-1]:
+            cmd.insert(len(cmd) - 1, "--")
         env = self.prepare_env(os.environ.copy())
         self.log_prompt(prompt)
         proc = subprocess.run(

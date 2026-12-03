@@ -50,7 +50,8 @@ for `build_review_envelope_v1`, manifest fields, launch preflight and limitation
 
 Token-bound `native_write_v1` requests revalidate derived parent authority before
 each attempt and pass only the approved definition to the native client. They
-load or save no conversational context. A pinned parent stays pinned; an automatic
+load or save no Solar conversational context; native clients can still discover
+their own workspace instructions. A pinned parent stays pinned; an automatic
 parent's children try the runtime priority within the approved provider ceiling.
 See [subtask contract](../solar-async-tasks/references/task-with-subtasks.md).
 

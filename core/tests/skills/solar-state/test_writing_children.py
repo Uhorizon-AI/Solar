@@ -205,3 +205,17 @@ def test_child_cannot_pin_an_automatic_parent_to_a_different_selection_mode(writ
     with pytest.raises(solar_state.StateError, match='subtask_authorization_required'):
         store.materialize_children(parent, declarations, token=token)
     assert len(store.task_list()) == 1
+
+
+def test_v2_provider_ceiling_is_case_normalized_before_materialization(writer):
+    store, fields, policy, _ = writer
+    fields['provider'] = ' Claude '
+    policy['providers'] = ['Claude', 'CLAUDE']
+    fields['subtask_policy'] = json.dumps(policy)
+    parent, token, declarations = start(writer)
+    child = store.materialize_children(parent, declarations, token=token)[0]['id']
+    store.task_await(parent, [child], token=token)
+    claim = store.task_claim_detail(child, 'normalized-writer')
+    assert claim['claimed'], claim
+    assert store.task_field(child, 'provider') == 'claude'
+    assert store.writing_child_snapshot(child, claim['token'])['writing_providers'] == ['claude']

@@ -24,7 +24,7 @@ class CodexProvider(BaseProvider):
         # Exotic installs can override the whole command with SOLAR_ROUTER_CODEX_CMD.
         return (
             "codex exec --skip-git-repo-check --sandbox workspace-write "
-            f"-c {shlex.quote(WRITE_GUARD_OVERRIDE)} -C {SOLAR_WORKSPACE} --"
+            f"-c {shlex.quote(WRITE_GUARD_OVERRIDE)} -C {shlex.quote(str(SOLAR_WORKSPACE))} --"
         )
 
     def ask_prefix(self):

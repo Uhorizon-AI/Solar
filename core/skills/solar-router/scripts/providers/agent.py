@@ -17,7 +17,7 @@ class AgentProvider(BaseProvider):
         # interactive workspace prompts in -p/headless mode. No `-f`: it runs every command
         # outside Cursor's sandbox, so `--sandbox enabled` has to stand on its own.
         return (
-            f"agent -p --sandbox enabled --approve-mcps --trust --workspace {SOLAR_WORKSPACE}"
+            f"agent -p --sandbox enabled --approve-mcps --trust --workspace {shlex.quote(str(SOLAR_WORKSPACE))}"
         )
 
     def ask_prefix(self):

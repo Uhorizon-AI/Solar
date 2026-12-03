@@ -553,7 +553,7 @@ def extract_subtasks(reply_text: str) -> Optional[str]:
     return matches[-1].strip()
 
 
-def parse_subtasks(raw: str) -> Tuple[List[Dict[str, Any]], Optional[str]]:
+def parse_subtasks(raw: str, *, inherit_empty_provider: bool = False) -> Tuple[List[Dict[str, Any]], Optional[str]]:
     """Validate a declaration. Returns (children, rejection reason).
 
     All or nothing: a block that breaks any rule creates no children at all.
@@ -594,6 +594,8 @@ def parse_subtasks(raw: str) -> Tuple[List[Dict[str, Any]], Optional[str]]:
         if len(body) > SUBTASK_BODY_MAX:
             return [], f"child {position} body is over {SUBTASK_BODY_MAX} characters"
         provider = item.get("provider")
+        if inherit_empty_provider and isinstance(provider, str) and not provider.strip():
+            provider = None
         if provider is not None:
             if not isinstance(provider, str) or provider.strip().lower() not in SUBTASK_PROVIDERS:
                 return [], f"child {position} declares an unknown provider: {provider!r}"
@@ -889,7 +891,9 @@ def handle_declared_subtasks(
         print("  Ignoring a second <subtasks> block: this task already has children.", flush=True)
         return None
 
-    children, error = parse_subtasks(declared)
+    policy = read_frontmatter_key(task_file, "subtask_policy")
+    inherit_empty_provider = bool(policy and json.loads(policy).get("version") == 2)
+    children, error = parse_subtasks(declared, inherit_empty_provider=inherit_empty_provider)
     if error:
         mark_task_error(
             task_file, task_id, title, None, "subtasks_rejected", error, log_file

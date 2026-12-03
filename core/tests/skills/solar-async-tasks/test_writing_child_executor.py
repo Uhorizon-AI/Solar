@@ -68,7 +68,8 @@ def test_real_executor_passes_bound_writer_identity_and_returns_only_to_parent(t
 
 
 @pytest.mark.parametrize('provider', ['claude', 'codex', None])
-def test_parent_prompt_parser_and_materialization_preserve_inherited_provider(tmp_path, monkeypatch, provider):
+@pytest.mark.parametrize('declaration_provider', ['omitted', None, '', '  '])
+def test_parent_prompt_parser_and_materialization_preserve_inherited_provider(tmp_path, monkeypatch, provider, declaration_provider):
     workspace = tmp_path / 'workspace'
     workspace.mkdir(exist_ok=True)
     runtime = tmp_path / 'runtime'
@@ -96,6 +97,9 @@ def test_parent_prompt_parser_and_materialization_preserve_inherited_provider(tm
         tail = prompt.split('Approved writing declarations', 1)[1]
         declarations, _ = json.JSONDecoder().raw_decode(tail[tail.index('['):])
         assert all('provider' not in d for d in declarations)
+        if declaration_provider != 'omitted':
+            for declaration in declarations:
+                declaration['provider'] = declaration_provider
         return dict(status='success', reply_text='<subtasks>' + json.dumps(declarations) + '</subtasks>',
                     provider_used=provider or 'agent')
     monkeypatch.setattr(executor, 'call_router', call_router)
@@ -104,3 +108,15 @@ def test_parent_prompt_parser_and_materialization_preserve_inherited_provider(tm
         children = [t for t in store.task_list() if t['parent_task_id'] == parent]
         assert len(children) == 1
         assert store.task_field(children[0]['id'], 'provider') == provider
+
+
+@pytest.mark.parametrize('provider', ['', '  '])
+def test_empty_provider_inheritance_is_specific_to_v2(provider):
+    spec = importlib.util.spec_from_file_location('provider_parser', SCRIPTS / 'execute_active.py')
+    executor = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(executor)
+    raw = json.dumps([dict(title='Product', body='Update report', provider=provider)])
+    children, error = executor.parse_subtasks(raw)
+    assert not children and 'unknown provider' in error
+    children, error = executor.parse_subtasks(raw, inherit_empty_provider=True)
+    assert error is None and children[0]['provider'] is None

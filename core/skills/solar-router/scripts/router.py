@@ -1180,13 +1180,14 @@ def _maybe_migrate_workspace_env_agy() -> None:
     _ENV_AGY_MIGRATION_ATTEMPTED = True
 
 
-def _provider_priority() -> List[str]:
+def _provider_priority(*, migrate_legacy: bool = True) -> List[str]:
     """Return configured provider order. Never silently expands to all providers.
 
     Unknown tokens (including retired ``gemini``) raise with a clear error so
     misconfiguration cannot fall through to a different primary provider.
     """
-    _maybe_migrate_workspace_env_agy()
+    if migrate_legacy:
+        _maybe_migrate_workspace_env_agy()
     raw = (
         os.getenv("SOLAR_ROUTER_PROVIDER_PRIORITY")
         or os.getenv("SOLAR_AI_PROVIDER_PRIORITY")
@@ -1247,8 +1248,12 @@ def run_with_fallback(prompt: str, state_home: Optional[str] = None) -> tuple:
     raise RuntimeError(f"all providers failed. last error: {last_error}")
 
 
-def run_strict_provider(provider: str, prompt: str, state_home: Optional[str] = None) -> tuple:
-    output = PROVIDERS[provider].run(prompt, state_home=state_home) if state_home else PROVIDERS[provider].run(prompt)
+def run_strict_provider(provider: str, prompt: str, state_home: Optional[str] = None,
+                        *, literal_prompt: bool = False) -> tuple:
+    if literal_prompt:
+        output = PROVIDERS[provider].run(prompt, literal_prompt=True)
+    else:
+        output = PROVIDERS[provider].run(prompt, state_home=state_home) if state_home else PROVIDERS[provider].run(prompt)
     return output, provider
 
 
@@ -1343,7 +1348,7 @@ def _writing_route(payload):
         # or conversation/summary writes. The approved definition is the prompt.
         prompt = snapshot["definition"]
         allowed = snapshot["writing_providers"]
-        candidates = [provider] if provider else [p for p in _provider_priority() if p in allowed]
+        candidates = [provider] if provider else [p for p in _provider_priority(migrate_legacy=False) if p in allowed]
         if not candidates:
             raise solar_state.StateError("subtask_authorization_required")
         last_error = None
@@ -1363,7 +1368,7 @@ def _writing_route(payload):
             if str(pathlib.Path(PROVIDERS[candidate].get_cwd()).resolve()) != access["scopes"][0]:
                 raise solar_state.StateError("subtask_authorization_required")
             try:
-                output, used = run_strict_provider(candidate, prompt)
+                output, used = run_strict_provider(candidate, prompt, literal_prompt=True)
             except Exception as exc:
                 if provider:
                     raise

@@ -95,7 +95,9 @@ null declaration inherits that provider. A parent without a provider produces
 children without a provider: at execution they try the configured priority in
 order, limited to the approved `providers` ceiling and existing native writers.
 Unavailable clients can fall through to the next approved candidate. A child
-cannot override either mode. A provider actually used by an automatic parent is
+cannot override either mode. Failed attempts can leave partial edits; fallback
+does not roll them back, so approved writing instructions should be idempotent.
+A provider actually used by an automatic parent is
 not a new pin: the approved parent configuration remains automatic.
 
 Each child receives its own approval/digest and derived execution consent from the
