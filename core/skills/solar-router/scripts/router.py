@@ -1312,9 +1312,21 @@ def _failed_after_audit(
 
 
 def _writing_route(payload):
-    """Use the already verified native workspace writer, without new grants or fallback."""
+    """Run only the approved definition, without conversational inputs or side effects."""
     identity = payload.get("execution")
     request_id = str(payload.get("request_id") or "unknown")
+    router_id = str(uuid.uuid4())
+    t_start = time.monotonic()
+    provider = None
+    audit_log(router_id, "start", request_id=request_id, channel="async-task",
+              execution_profile="native_write_v1")
+
+    def fail(code, message):
+        audit_log(router_id, "end", status="failed", provider=provider, error_code=code,
+                  execution_profile="native_write_v1",
+                  duration_ms=int((time.monotonic() - t_start) * 1000))
+        return _failed(request_id, code, message, provider)
+
     try:
         if (not isinstance(identity, dict) or set(identity) != {"task_id", "token", "profile"}
                 or identity["profile"] != "native_write_v1"
@@ -1322,19 +1334,55 @@ def _writing_route(payload):
             raise solar_state.StateError("subtask_authorization_required")
         with solar_state.session() as store:
             snapshot = store.writing_child_snapshot(identity["task_id"], identity["token"])
-        provider = snapshot["fields"]["provider"]
-        if (payload.get("provider") != provider or provider != "claude"
-                or os.getenv("SOLAR_ROUTER_CLAUDE_CMD") or os.getenv("SOLAR_AI_CLAUDE_CMD")):
+        fields = snapshot["fields"]
+        provider = solar_state._writing_provider(fields["provider"])
+        requested = solar_state._writing_provider(payload.get("provider"))
+        if requested and requested != provider:
             raise solar_state.StateError("subtask_authorization_required")
-        # The default command is the measured one. Preserve the client's real
-        # login/config and its own sandbox, as for the approved parent.
-        payload = dict(payload)
-        payload.pop("execution")
-        payload["text"] = snapshot["definition"]
-        payload["mode"] = "direct_only"
-        return _route(json.dumps(payload))
+        # No global prompt, JIT, caller text, history, continuity, decision parsing
+        # or conversation/summary writes. The approved definition is the prompt.
+        prompt = snapshot["definition"]
+        allowed = snapshot["writing_providers"]
+        candidates = [provider] if provider else [p for p in _provider_priority() if p in allowed]
+        if not candidates:
+            raise solar_state.StateError("subtask_authorization_required")
+        last_error = None
+        for candidate in candidates:
+            # Never grant a custom command the parent's derived authorization.
+            if any(os.getenv(key) for key in (f"SOLAR_ROUTER_{candidate.upper()}_CMD",
+                                              f"SOLAR_AI_{candidate.upper()}_CMD")):
+                if provider:
+                    raise solar_state.StateError("subtask_authorization_required")
+                last_error = RuntimeError(f"provider {candidate} has a command override")
+                continue
+            with solar_state.session() as store:
+                current = store.writing_child_snapshot(identity["task_id"], identity["token"])
+            if current != snapshot:
+                raise solar_state.StateError("subtask_authorization_required")
+            access = solar_state.parse_access_policy(fields["access_policy"])
+            if str(pathlib.Path(PROVIDERS[candidate].get_cwd()).resolve()) != access["scopes"][0]:
+                raise solar_state.StateError("subtask_authorization_required")
+            try:
+                output, used = run_strict_provider(candidate, prompt)
+            except Exception as exc:
+                if provider:
+                    raise
+                last_error = exc
+                audit_log(router_id, "provider_attempt_failed", task_id=identity["task_id"],
+                          provider=candidate, execution_profile="native_write_v1")
+                continue
+            audit_log(router_id, "end", status="success", task_id=identity["task_id"],
+                      provider=used, execution_profile="native_write_v1", prompt_chars=len(prompt),
+                      duration_ms=int((time.monotonic() - t_start) * 1000))
+            return dict(status="success", request_id=request_id, provider_used=used,
+                        provider=used, reply_text=output, error=None, error_code=None)
+        raise RuntimeError(f"all approved providers failed. last error: {last_error}")
     except solar_state.StateError as exc:
-        return _failed(request_id, "subtask_authorization_required", str(exc))
+        return fail("subtask_authorization_required", str(exc))
+    except UnsupportedProviderPriorityError as exc:
+        return fail("invalid_provider_priority", str(exc))
+    except Exception as exc:
+        return fail("provider_locked_failed" if provider else "provider_execution_failed", str(exc))
 
 
 def _restricted_route(payload, *, stream=False):

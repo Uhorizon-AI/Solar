@@ -1752,6 +1752,8 @@ def parse_subtask_policy(raw: Any) -> Optional[dict]:
         raise FormatError("subtask_policy.max_access is required")
     if data["version"] == 2 and (access["mode"] != "write" or any(t["inputs"] for t in cleaned)):
         raise FormatError("subtask_policy v2 requires write access and templates without review inputs")
+    if data["version"] == 2:
+        providers = sorted({name.lower() for name in providers})
     return dict(version=data["version"], max_children=count, providers=providers,
                 templates=sorted(cleaned, key=lambda t: t["key"]), max_access=access, **scope)
 
@@ -2198,8 +2200,31 @@ def _group_members(pgid: int) -> Optional[list[int]]:
     return members
 
 
+# Existing native workspace writers measured on macOS, not reader profiles.
+# Evidence: docs/tasks/2026-11-05-native-client-sandbox-133.md and
+# docs/tasks/2026-11-05-antigravity-native-sandbox-136.md.
+NATIVE_WRITING_PROVIDERS = frozenset({"claude", "codex", "agent", "agy"})
+
+
+def _writing_provider(value) -> Optional[str]:
+    if value is not None and not isinstance(value, str):
+        raise StateError("subtask_authorization_required")
+    return (value or "").strip().lower() or None
+
+
+def writing_child_provider(parent_provider, declared_provider, allowed: list[str]) -> Optional[str]:
+    """Keep a pinned parent pinned; otherwise an omitted provider stays automatic."""
+    parent = _writing_provider(parent_provider)
+    declared = _writing_provider(declared_provider)
+    if declared and declared != parent:
+        raise StateError("subtask_authorization_required")
+    if parent and parent not in allowed:
+        raise StateError("subtask_authorization_required")
+    return parent
+
+
 def writing_subtask_policy(fields: dict) -> dict:
-    """The verified native writing route: same Claude client, whole workspace, macOS.
+    """The native writing route: inherited provider selection, whole workspace, macOS.
 
     This is inheritance of the existing client's permissions, not a new sandbox.
     Narrower scopes and external state-home grants have no verified writer adapter.
@@ -2211,8 +2236,10 @@ def writing_subtask_policy(fields: dict) -> dict:
     if (not policy or policy["version"] != 2 or not parent_access
             or parent_access["mode"] != "write" or not workspace
             or not Path(workspace).is_absolute() or not Path(workspace).is_dir()
-            or sys.platform != "darwin" or fields.get("provider") != "claude"
-            or policy["providers"] != ["claude"]
+            or sys.platform != "darwin"
+            or not set(policy["providers"]).issubset(NATIVE_WRITING_PROVIDERS)
+            or (_writing_provider(fields.get("provider")) is not None
+                and _writing_provider(fields.get("provider")) not in policy["providers"])
             or fields.get("execution_profile") or fields.get("state_home")
             or fields.get("executor") or fields.get("local_command")
             or any(fields.get(k) != policy[k] for k in ("object", "scope", "effect"))):
@@ -2233,7 +2260,8 @@ def _writing_child_matches(parent_fields, child, key) -> bool:
     pairs = json.loads(child["frontmatter"])
     templates = [t for t in policy["templates"] if t["key"] == key]
     return (len(templates) == 1
-            and _field(pairs, "provider") == "claude"
+            and _writing_provider(_field(pairs, "provider")) == writing_child_provider(
+                parent_fields.get("provider"), _field(pairs, "provider"), policy["providers"])
             and parse_access_policy(_field(pairs, "access_policy")) == policy["max_access"]
             and all(_field(pairs, k) == policy[k] for k in ("object", "scope", "effect"))
             and not any(_field(pairs, k) for k in ("execution_profile", "state_home", "subtask_policy",
@@ -4168,8 +4196,9 @@ class Session:
                 raise StateError("subtask_authorization_required")
             matches = [t for t in templates.values() if t["title"] == declaration.get("title")
                        and t["instructions"] == declaration.get("body")]
-            if len(matches) != 1 or declaration.get("provider", "claude") != "claude":
+            if len(matches) != 1:
                 raise StateError("subtask_authorization_required")
+            writing_child_provider(fields.get("provider"), declaration.get("provider"), policy["providers"])
             template = matches[0]
             if template["key"] in selected:
                 raise StateError("subtask_authorization_required")
@@ -4195,11 +4224,14 @@ class Session:
                 result.append(dict(key=key, id=old["task_id"]))
                 continue
             child_id = str(uuid.uuid4())
-            values = dict(title=template["title"], created=_now(), provider="claude",
+            provider = writing_child_provider(fields.get("provider"), None, policy["providers"])
+            values = dict(title=template["title"], created=_now(),
                           parent_task_id=parent_id, subtask_key=key, priority=fields["priority"] or "normal",
                           recurring="false", scheduled_time="now",
                           access_policy=_canonical_json(policy["max_access"]),
                           **{k: policy[k] for k in ("object", "scope", "effect")})
+            if provider:
+                values["provider"] = provider
             pairs = [[name, " " + json.dumps(value)] for name, value in values.items()]
             body = template["instructions"]
             for name, value in _approval_fields(conn, child_id, pairs, body, 1).items():
@@ -4233,7 +4265,8 @@ class Session:
             child = conn.execute("SELECT frontmatter FROM tasks WHERE id = ?", (task_id,)).fetchone()
             if not parent or needs_run_authorization(json.loads(child["frontmatter"])):
                 raise StateError("subtask_authorization_required")
-            writing_subtask_policy({k: _field(json.loads(parent["frontmatter"]), k) for k in MATERIAL_KEYS})
+            policy = writing_subtask_policy({k: _field(json.loads(parent["frontmatter"]), k) for k in MATERIAL_KEYS})
+            snapshot["writing_providers"] = policy["providers"]
             return snapshot
 
     def legacy_children(self) -> list[dict]:

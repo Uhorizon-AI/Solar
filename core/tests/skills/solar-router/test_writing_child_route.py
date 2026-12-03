@@ -1,5 +1,6 @@
-"""The router never grants writing on an unbound identity or a changed command."""
+"""Bound native children inherit provider selection without conversational state."""
 import json
+from pathlib import Path
 import sys
 
 import pytest
@@ -9,36 +10,54 @@ from writing_inputs import create_writing_parent
 
 
 @pytest.fixture
-def child(tmp_path, monkeypatch):
+def child(tmp_path, monkeypatch, request):
     workspace = tmp_path / 'workspace'
     workspace.mkdir(exist_ok=True)
     monkeypatch.setenv('SOLAR_WORKSPACE', str(workspace))
     monkeypatch.setattr(sys, 'platform', 'darwin')
+    options = getattr(request, 'param', {})
     with solar_state.session(auto_backup=False) as store:
-        parent, token, declarations = create_writing_parent(store, workspace)
+        parent, token, declarations = create_writing_parent(store, workspace, **options)
         tid = store.materialize_children(parent, declarations, token=token)[0]['id']
         store.task_await(parent, [tid], token=token)
         claim = store.task_claim_detail(tid, 'child')
         assert claim['claimed'], claim
-    for key in ('SOLAR_ROUTER_CLAUDE_CMD', 'SOLAR_AI_CLAUDE_CMD'):
-        monkeypatch.delenv(key, raising=False)
-    return dict(request_id='test', provider='claude', channel='async-task', text='Approved prompt',
-                execution=dict(task_id=tid, token=claim['token'], profile='native_write_v1'))
+    for name in solar_state.NATIVE_WRITING_PROVIDERS:
+        for prefix in ('SOLAR_ROUTER_', 'SOLAR_AI_'):
+            monkeypatch.delenv(f'{prefix}{name.upper()}_CMD', raising=False)
+        monkeypatch.setattr(router.PROVIDERS[name], 'get_cwd', lambda: workspace)
+    packet = dict(request_id='test', channel='async-task', text='UNAPPROVED_INSTRUCTION_SENTINEL',
+                  execution=dict(task_id=tid, token=claim['token'], profile='native_write_v1'))
+    if options.get('provider', 'claude'):
+        packet['provider'] = options.get('provider', 'claude').strip().lower()
+    return packet
 
 
-def test_writer_route_revalidates_identity_and_uses_direct_native_route(child, monkeypatch):
-    packets = []
-    monkeypatch.setattr(router, '_route', lambda raw: packets.append(json.loads(raw)) or {'status': 'success'})
-    assert router._writing_route(child)['status'] == 'success'
-    assert 'execution' not in packets[0]
-    assert packets[0]['provider'] == 'claude'
-    assert packets[0]['mode'] == 'direct_only'
-    assert packets[0]['text'] == 'Update product report.'
-    assert 'state_home' not in packets[0]
+def prevent_conversation(monkeypatch):
+    for name in ('resolve_jit_context', 'read_system_prompt', 'conversation_context', 'load_continuity',
+                 'touch_continuity_channel', 'append_message', 'save_summary', 'maybe_update_continuity_from_summary',
+                 'extract_summary_from_output', 'build_prompt'):
+        monkeypatch.setattr(router, name, lambda *args, **kwargs: pytest.fail('no conversational inputs or writes'))
 
 
-@pytest.mark.parametrize('bad', ['token', 'provider', 'grant', 'override', 'legacy-override', 'channel', 'parent-cancel'])
-def test_writer_refuses_before_native_launch(child, monkeypatch, bad):
+def test_public_writer_route_uses_only_approved_definition_and_returns_raw_result(child, monkeypatch):
+    seen = []
+    output = 'Report updated. <solar_summary>must remain inert</solar_summary>'
+    def run(provider, prompt, *args):
+        seen.append((provider, prompt, args))
+        return output, provider
+    monkeypatch.setattr(router, 'run_strict_provider', run)
+    prevent_conversation(monkeypatch)
+    child.update(session_id='unrelated-chat', user_id='unrelated-user',
+                 metadata={'planet': 'other', 'agent': 'unapproved-agent'})
+    result = router.route(json.dumps(child))
+    assert result['status'] == 'success', result
+    assert seen == [('claude', 'Update product report.', ())]
+    assert result['reply_text'] == output and result['provider_used'] == 'claude'
+
+
+@pytest.mark.parametrize('bad', ['token', 'provider', 'grant', 'override', 'legacy-override', 'channel', 'parent-cancel', 'cwd'])
+def test_writer_refuses_before_native_launch(child, monkeypatch, tmp_path, bad):
     if bad == 'token':
         child['execution']['token'] = 'wrong'
     elif bad == 'provider':
@@ -46,29 +65,115 @@ def test_writer_refuses_before_native_launch(child, monkeypatch, bad):
     elif bad == 'grant':
         child['state_home'] = {'skill': 'expenses'}
     elif bad in ('override', 'legacy-override'):
-        monkeypatch.setenv('SOLAR_ROUTER_CLAUDE_CMD' if bad == 'override' else 'SOLAR_AI_CLAUDE_CMD', 'claude --dangerously-skip-permissions')
+        monkeypatch.setenv('SOLAR_ROUTER_CLAUDE_CMD' if bad == 'override' else 'SOLAR_AI_CLAUDE_CMD',
+                           'claude --dangerously-skip-permissions')
     elif bad == 'channel':
         child['channel'] = 'app'
+    elif bad == 'cwd':
+        monkeypatch.setattr(router.PROVIDERS['claude'], 'get_cwd', lambda: tmp_path)
     else:
         with solar_state.session(auto_backup=False) as store:
             store.cancellation_request(store.task_field(child['execution']['task_id'], 'parent_task_id'))
-    monkeypatch.setattr(router, '_route', lambda _: pytest.fail('must not launch native writer'))
+    monkeypatch.setattr(router, 'run_strict_provider', lambda *args: pytest.fail('must not launch native writer'))
     result = router._writing_route(child)
     assert result['status'] == 'failed' and result['error_code'] == 'subtask_authorization_required'
 
 
-def test_public_route_dispatches_writer_with_exact_approved_instructions(child, monkeypatch):
-    seen = []
-    def run(provider, prompt, *args):
-        seen.append((provider, prompt, args))
-        return 'Report updated.', provider
+def test_pinned_parent_does_not_fall_back_when_its_provider_fails(child, monkeypatch):
+    attempts = []
+    def run(provider, prompt):
+        attempts.append(provider)
+        raise RuntimeError('client unavailable')
     monkeypatch.setattr(router, 'run_strict_provider', run)
-    child['session_id'] = 'writing-child'
-    child['user_id'] = 'solar-async-tasks'
-    child['text'] = 'UNAPPROVED_INSTRUCTION_SENTINEL'
+    monkeypatch.setattr(router, '_provider_priority', lambda: pytest.fail('pinned selection has no priority lookup'))
+    result = router._writing_route(child)
+    assert attempts == ['claude']
+    assert result['error_code'] == 'provider_locked_failed'
+
+
+@pytest.mark.parametrize('child', [dict(provider=None, providers=['claude', 'codex', 'agent'])], indirect=True)
+def test_automatic_children_use_runtime_priority_and_try_next_available(child, monkeypatch):
+    attempts = []
+    monkeypatch.setenv('SOLAR_ROUTER_PROVIDER_PRIORITY', 'codex,agent,claude')
+    prevent_conversation(monkeypatch)
+    def run(provider, prompt):
+        attempts.append((provider, prompt))
+        if provider == 'codex':
+            raise RuntimeError('not installed or no quota')
+        return 'Done', provider
+    monkeypatch.setattr(router, 'run_strict_provider', run)
     result = router.route(json.dumps(child))
     assert result['status'] == 'success', result
-    assert len(seen) == 1 and seen[0][0] == 'claude'
-    assert 'Update product report.' in seen[0][1]
-    assert 'UNAPPROVED_INSTRUCTION_SENTINEL' not in seen[0][1]
-    assert seen[0][2] == ()
+    assert attempts == [('codex', 'Update product report.'), ('agent', 'Update product report.')]
+    assert result['provider_used'] == 'agent'
+    with solar_state.session(auto_backup=False) as store:
+        assert store.task_field(child['execution']['task_id'], 'provider') is None
+
+
+@pytest.mark.parametrize('child', [dict(provider=None, providers=['claude'])], indirect=True)
+def test_runtime_priority_cannot_expand_the_approved_provider_ceiling(child, monkeypatch):
+    monkeypatch.setenv('SOLAR_ROUTER_PROVIDER_PRIORITY', 'codex,agy,claude')
+    calls = []
+    monkeypatch.setattr(router, 'run_strict_provider', lambda provider, prompt: calls.append(provider) or ('Done', provider))
+    assert router._writing_route(child)['status'] == 'success'
+    assert calls == ['claude']
+
+
+@pytest.mark.parametrize('child', [dict(provider=None, providers=['codex', 'claude'])], indirect=True)
+def test_automatic_route_skips_unverified_command_override(child, monkeypatch):
+    monkeypatch.setenv('SOLAR_ROUTER_PROVIDER_PRIORITY', 'codex,claude')
+    monkeypatch.setenv('SOLAR_ROUTER_CODEX_CMD', 'codex --dangerously-bypass-approvals-and-sandbox')
+    calls = []
+    monkeypatch.setattr(router, 'run_strict_provider', lambda provider, prompt: calls.append(provider) or ('Done', provider))
+    assert router._writing_route(child)['status'] == 'success'
+    assert calls == ['claude']
+
+
+@pytest.mark.parametrize('child', [dict(provider=None, providers=['codex', 'claude'])], indirect=True)
+def test_revocation_between_fallback_attempts_stops_the_next_client(child, monkeypatch):
+    monkeypatch.setenv('SOLAR_ROUTER_PROVIDER_PRIORITY', 'codex,claude')
+    calls = []
+    def run(provider, prompt):
+        calls.append(provider)
+        with solar_state.session(auto_backup=False) as store:
+            store.cancellation_request(store.task_field(child['execution']['task_id'], 'parent_task_id'))
+        raise RuntimeError('first client failed')
+    monkeypatch.setattr(router, 'run_strict_provider', run)
+    result = router._writing_route(child)
+    assert result['error_code'] == 'subtask_authorization_required'
+    assert calls == ['codex']
+
+
+@pytest.mark.parametrize('child', [dict(provider=None, providers=['claude'])], indirect=True)
+def test_no_approved_candidate_never_launches_another_provider(child, monkeypatch):
+    monkeypatch.setenv('SOLAR_ROUTER_PROVIDER_PRIORITY', 'codex,agent')
+    monkeypatch.setattr(router, 'run_strict_provider', lambda *args: pytest.fail('no approved candidate'))
+    assert router._writing_route(child)['error_code'] == 'subtask_authorization_required'
+
+
+@pytest.mark.parametrize('child', [dict(provider=name, providers=[name]) for name in ('claude', 'codex', 'agent', 'agy')], indirect=True)
+def test_native_writer_launch_preserves_each_clients_existing_sandbox_flags(child, tmp_path, monkeypatch):
+    provider = child['provider']
+    record = tmp_path / 'argv.json'
+    binary = tmp_path / 'native-client-double'
+    binary.write_text(f'#!{sys.executable}\nimport json,sys\nfrom pathlib import Path\nPath({str(record)!r}).write_text(json.dumps(sys.argv[1:]))\nprint("Report updated.")\n')
+    binary.chmod(0o700)
+    adapter = router.PROVIDERS[provider]
+    monkeypatch.setattr(adapter, 'resolve_binary', lambda _: str(binary))
+    monkeypatch.setattr(sys.modules[f'providers.{provider}'], 'SOLAR_WORKSPACE', tmp_path / 'workspace')
+    prevent_conversation(monkeypatch)
+    result = router.route(json.dumps(child))
+    assert result['status'] == 'success', result
+    argv = json.loads(record.read_text())
+    assert not set(argv) & {'--dangerously-skip-permissions', '--yolo', '--force', '-f', 'bypassPermissions'}
+    if provider == 'claude':
+        assert argv[argv.index('--permission-mode') + 1] == 'acceptEdits'
+        assert json.loads(argv[argv.index('--settings') + 1])['sandbox']['enabled'] is True
+    elif provider == 'codex':
+        assert argv[argv.index('--sandbox') + 1] == 'workspace-write'
+        assert 'approval_policy="never"' in argv
+    elif provider == 'agent':
+        assert argv[argv.index('--sandbox') + 1] == 'enabled'
+    else:
+        assert '--sandbox' in argv and argv[argv.index('--mode') + 1] == 'accept-edits'
+    assert 'Update product report.' in argv

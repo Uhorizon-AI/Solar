@@ -154,3 +154,54 @@ def test_read_only_v1_stays_unchanged_and_v2_rejects_review_inputs(writer):
     policy['templates'][0]['inputs'] = ['0' * 64]
     with pytest.raises(solar_state.FormatError):
         solar_state.parse_subtask_policy(policy)
+
+
+@pytest.mark.parametrize('provider', ['claude', 'codex', 'agent', 'agy', ' Claude '])
+@pytest.mark.parametrize('declaration', ['omitted', 'null', 'empty', 'same'])
+def test_children_inherit_the_explicit_parent_provider(writer, provider, declaration):
+    store, fields, policy, _ = writer
+    fields['provider'] = provider
+    policy['providers'] = [provider.strip().lower()]
+    fields['subtask_policy'] = json.dumps(policy)
+    parent, token, declarations = start(writer)
+    for item in declarations:
+        item.pop('provider')
+        if declaration != 'omitted':
+            item['provider'] = {'null': None, 'empty': '', 'same': provider}[declaration]
+    children = store.materialize_children(parent, declarations, token=token)
+    for child in children:
+        assert store.task_field(child['id'], 'provider') == provider.strip().lower()
+    store.task_await(parent, [c['id'] for c in children], token=token)
+    claim = store.task_claim_detail(children[0]['id'], 'inherited-writer')
+    assert claim['claimed'], claim
+    assert store.writing_child_snapshot(children[0]['id'], claim['token'])['writing_providers'] == policy['providers']
+
+
+@pytest.mark.parametrize('declaration', ['omitted', 'null', 'empty'])
+def test_automatic_parent_remains_automatic_in_children(writer, declaration):
+    store, fields, policy, _ = writer
+    fields.pop('provider')
+    policy['providers'] = ['agent', 'claude', 'codex']
+    fields['subtask_policy'] = json.dumps(policy)
+    parent, token, declarations = start(writer)
+    for item in declarations:
+        item.pop('provider')
+        if declaration != 'omitted':
+            item['provider'] = None if declaration == 'null' else ''
+    children = store.materialize_children(parent, declarations, token=token)
+    assert all(store.task_field(c['id'], 'provider') is None for c in children)
+    store.task_await(parent, [c['id'] for c in children], token=token)
+    claim = store.task_claim_detail(children[0]['id'], 'automatic-writer')
+    assert claim['claimed'], claim
+    snapshot = store.writing_child_snapshot(children[0]['id'], claim['token'])
+    assert snapshot['fields']['provider'] is None
+    assert snapshot['writing_providers'] == policy['providers']
+
+
+def test_child_cannot_pin_an_automatic_parent_to_a_different_selection_mode(writer):
+    store, fields, policy, _ = writer
+    fields.pop('provider')
+    parent, token, declarations = start(writer)
+    with pytest.raises(solar_state.StateError, match='subtask_authorization_required'):
+        store.materialize_children(parent, declarations, token=token)
+    assert len(store.task_list()) == 1

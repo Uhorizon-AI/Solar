@@ -101,7 +101,9 @@ digest, manifest digest and key, once per parent and key. A claim of a derived t
 (`parent_revoked`) when the parent is cancelled, archived, errored, returned to draft or has a
 cancellation request. Children are materialized transactionally through `Session.materialize_children`; their exact approved templates and immutable inputs are revalidated with provenance at claim. Version 2 writing batches instead bind provenance to the canonical subtask policy,
 require a bounded subset of parent writing access and inherit execution consent
-for each exact child digest. Their native workspace writer is not a reader profile
+for each exact child digest. The parent's explicit provider, or its automatic
+selection mode, is inherited unchanged. Automatic children try the runtime priority
+within the approved provider ceiling. Their native workspace writer is not a reader profile
 and remains exclusive; provider/platform limits and examples are in
 `core/skills/solar-async-tasks/references/task-with-subtasks.md`. See
 `restricted-review-profile.md` for v1 review batches. Subtasks created

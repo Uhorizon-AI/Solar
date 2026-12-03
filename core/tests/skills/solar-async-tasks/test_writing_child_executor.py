@@ -65,3 +65,42 @@ def test_real_executor_passes_bound_writer_identity_and_returns_only_to_parent(t
     assert executor.main() == 0
     assert captured[0]['execution'] == dict(task_id=tid, token=claim['token'], profile='native_write_v1')
     assert captured[0]['state_home'] is None
+
+
+@pytest.mark.parametrize('provider', ['claude', 'codex', None])
+def test_parent_prompt_parser_and_materialization_preserve_inherited_provider(tmp_path, monkeypatch, provider):
+    workspace = tmp_path / 'workspace'
+    workspace.mkdir(exist_ok=True)
+    runtime = tmp_path / 'runtime'
+    monkeypatch.setenv('SOLAR_WORKSPACE', str(workspace))
+    monkeypatch.setenv('SOLAR_RUNTIME_ROOT', str(runtime))
+    monkeypatch.setattr(sys, 'platform', 'darwin')
+    from runtime_owner import claim_test_owner
+    claim_test_owner(runtime, workspace, monkeypatch=monkeypatch)
+    with solar_state.cutover(runtime) as cut:
+        cut.upgrade_schema()
+        cut.set_format(solar_state.FORMAT_SQLITE)
+    with solar_state.session(auto_backup=False) as store:
+        parent, token, _ = create_writing_parent(store, workspace, provider=provider,
+                                                providers=['claude', 'codex', 'agent'])
+    spec = importlib.util.spec_from_file_location('parent_writing_executor', SCRIPTS / 'execute_active.py')
+    executor = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(executor)
+    monkeypatch.setenv('SOLAR_TASK_TOKEN', token)
+    monkeypatch.setenv('SOLAR_TASK_ID', parent)
+    monkeypatch.setattr(sys, 'argv', ['execute_active.py', parent, str(SCRIPTS / 'execute_active.py')])
+    monkeypatch.setattr(executor, '_own_reservation', lambda _: None)
+    def call_router(router_script, task_id, prompt, task_provider, **kwargs):
+        assert task_provider == provider
+        # Copy exactly the declarations the real executor tells the parent to emit.
+        tail = prompt.split('Approved writing declarations', 1)[1]
+        declarations, _ = json.JSONDecoder().raw_decode(tail[tail.index('['):])
+        assert all('provider' not in d for d in declarations)
+        return dict(status='success', reply_text='<subtasks>' + json.dumps(declarations) + '</subtasks>',
+                    provider_used=provider or 'agent')
+    monkeypatch.setattr(executor, 'call_router', call_router)
+    assert executor.main() == executor.SUBTASK_WAITING_EXIT
+    with solar_state.session(auto_backup=False) as store:
+        children = [t for t in store.task_list() if t['parent_task_id'] == parent]
+        assert len(children) == 1
+        assert store.task_field(children[0]['id'], 'provider') == provider

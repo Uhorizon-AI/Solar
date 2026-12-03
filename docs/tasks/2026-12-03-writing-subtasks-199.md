@@ -2,7 +2,7 @@
 
 **Triage level:** standard
 **Date:** 2026-12-03
-**Status:** implemented; published CI pending
+**Status:** review blockers corrected; published CI pending for the updated commit
 **Issue:** https://github.com/Uhorizon-AI/Solar/issues/199
 
 ## Objective
@@ -23,32 +23,37 @@ Allow an approved parent to select writing children at runtime, preserving its b
 - ✅ Children have no grandchildren or external delivery. The parent waits and synthesizes once, using existing capacity admission.
 - ✅ Provider-side `create.sh` fails before runtime discovery with guidance to return `<subtasks>`. Legacy parent/key options also fail explicitly.
 - ✅ `SOLAR_TASK_ID` accompanies `SOLAR_TASK_TOKEN` in both executor entry points.
-- ⬜️ Focused tests and required skill validation pass; CI validates the published SHA.
+- ✅ Focused regression tests and required skill validation pass. Published CI gates the updated SHA separately.
 
 ## RFC decision: provider boundary
 
 The existing native clients start in the workspace, not a declared subdirectory. A smaller declared scope does not confine their edit tools. Do not silently interpret a planet directory as a sandbox.
 
-The first writing route therefore accepts exactly the physical workspace as its write ceiling. The parent must explicitly cover that same physical directory. Child resource names must be a subset of the parent's resources. No external `state_home`, local executor, restricted reader profile, provider switch or provider command override is inherited. A v2 policy is distinguished from existing v1 review batches; review inputs are not repurposed as writing instructions.
+The first writing route therefore accepts exactly the physical workspace as its write ceiling. The parent must explicitly cover that same physical directory. Child resource names must be a subset of the parent's resources. No external `state_home`, local executor, restricted reader profile, provider-selection override or provider command override is inherited. A v2 policy is distinguished from existing v1 review batches; review inputs are not repurposed as writing instructions.
 
 | Provider | Writing children in this change | Evidence and limit |
 |---|---|---|
-| Claude, macOS | Same client and whole workspace only | Existing shell and edit-tool measurements in `2026-11-05-native-client-sandbox-133.md`; launch retains `acceptEdits`, native sandbox enabled, no unsandboxed fallback, real login/config. No new sandbox flags or credential handling. |
-| Claude, Linux | Refused | Missing-backend fail-closed behavior has not been measured on Linux. |
-| Codex | Refused | Its effective user configuration may add writable roots; no verified bounded writer adapter in this change. |
-| Cursor / Antigravity / other clients | Refused | No verified scoped writer adapter; no fallback to another client. |
+| Claude, macOS | Existing native whole-workspace command | `2026-11-05-native-client-sandbox-133.md`; `acceptEdits`, native sandbox enabled, no unsandboxed fallback. |
+| Codex, macOS | Existing native whole-workspace command | Same baseline and `2026-11-05-codex-approval-never-137.md`; `workspace-write`, approvals `never`. User-configured extra writable roots remain a client limit inherited from the parent. |
+| Cursor (`agent`), macOS | Existing native whole-workspace command | Same baseline; `--sandbox enabled`, without `-f`. |
+| Antigravity (`agy`), macOS | Existing native whole-workspace command | `2026-11-05-antigravity-native-sandbox-136.md`; `--sandbox --mode accept-edits`, no bypass flag. Its existing `.git` protection limits remain documented. |
+| Linux / other writers | Refused | No new platform or writer confinement is claimed. |
 
 This inherits the parent's native permission environment. It does not replace the client's sandbox or guarantee isolation from user-configured extra allow rules, MCP effects, temporary folders, or hard links. Those existing client limits remain documented in `docs/solar-scope-and-enforcement.md`. `access_policy.resources` reserves Solar resources, not client/network permissions. Changing user configuration during a parent/child run is outside this inheritance contract. This change performs no new live-client confinement measurements; the tests use isolated state and executable doubles. A narrower scope or another platform/provider requires its own measured adapter/RFC before enabling it.
 
+Provider configuration is inherited exactly: a pinned parent pins its children; an automatic parent leaves the child provider absent so the configured priority is resolved at execution, restricted to the approved `providers` ceiling. Explicit child overrides are rejected, including pinning an automatic parent. Omitted, empty and JSON null declarations all mean inherit. A failed automatic candidate can fall through to the next approved native client, with authority revalidated before every attempt. Pinned failures never fall back.
+
+The native writing route passes only the approved child definition. Caller text, JIT, global system prompts, history and continuity are not loaded, and conversation/summary/continuity writers are never called. Results return to the executor and parent. Regression tests exercise the real parent prompt through the parser and materialization, provider modes and fallback, revocation between attempts, conversational side-effect refusals, and native argv with executable client doubles.
+
 ## Policy example
 
-Set `access_policy` on the parent to the same write policy as `max_access` below (the workspace value must be its real absolute path). Parent `provider` must be `claude`; parent `object`, `scope` and `effect` must match the policy. Approve the stored task and, when requested, authorize that exact run with `task.authorize_run`.
+Set `access_policy` on the parent to the same write policy as `max_access` below (the workspace value must be its real absolute path). The parent may pin any provider in the approved list or omit `provider` for runtime-priority selection; parent `object`, `scope` and `effect` must match the policy. Approve the stored task and, when requested, authorize that exact run with `task.authorize_run`.
 
 ```json
 {
   "version": 2,
   "max_children": 2,
-  "providers": ["claude"],
+  "providers": ["claude", "codex", "agent", "agy"],
   "object": "weekly report",
   "scope": "Update approved local reports",
   "effect": "Local report files",
@@ -69,7 +74,7 @@ The parent can return just the required item, with the exact approved instructio
 
 ```text
 <subtasks>
-[{"title":"Product","body":"Update the local product report.","provider":"claude"}]
+[{"title":"Product","body":"Update the local product report."}]
 </subtasks>
 ```
 
@@ -94,4 +99,4 @@ solar client sync
 
 ## Completion evidence
 
-110 focused authorization, worker, router and subtask regression tests passed on macOS, using isolated runtime state and provider doubles. All three modified skills passed package validation; shell syntax and `git diff --check` passed. Published CI remains the full-suite gate. The development checkout is not the installed runtime.
+147 focused authorization, worker, router and subtask regression tests passed on macOS, using isolated runtime state and executable provider doubles, including prompt/parser/materialization round trips, inherited pinned and automatic providers, fallback bounded by approved providers, revocation between attempts, no conversational inputs/writes, and all four native client argv contracts. All three modified skills passed package validation; shell syntax and `git diff --check` passed. Published CI remains the full-suite gate. The development checkout is not the installed runtime.

@@ -1154,7 +1154,8 @@ def main() -> int:
                             for t in policy["templates"]]
             if policy.get("version") == 2:
                 extra_instructions = ("\nApproved writing declarations (select only the necessary items and emit a nonempty "
-                                      "JSON list inside <subtasks> tags; do not alter their definitions):\n" + json.dumps(declarations))
+                                      "JSON list inside <subtasks> tags; do not alter their definitions. Provider selection "
+                                      "is inherited from this parent; do not set or override it):\n" + json.dumps(declarations))
             else:
                 extra_instructions = ("\nApproved reviewer declarations (emit this complete JSON list inside <subtasks> tags "
                                       "when requesting these reviews; do not alter their definitions):\n" + json.dumps(declarations))

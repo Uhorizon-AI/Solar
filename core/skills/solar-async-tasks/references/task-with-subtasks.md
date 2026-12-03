@@ -76,22 +76,34 @@ become executable merely because they name a parent.
 ## Writing children (policy version 2)
 
 A v2 `subtask_policy` approves exact templates with empty `inputs`, a write
-`max_access` and a provider list containing only `claude`. The parent chooses a
+`max_access` and an approved native-provider ceiling. The parent chooses a
 nonempty subset in its `<subtasks>` block. The title/body must exactly match an
 approved template. Only one immutable batch is accepted; retries reuse its IDs.
 The parent must explicitly declare writing access covering the physical workspace
 and every child resource, matching object/scope/effect and valid run authorization.
-The supported ceiling is exactly the physical workspace on macOS, with the same
-Claude client, native settings and real login. Smaller scopes, Linux, other
-providers, external state-home grants, local executors and command overrides are
-refused. These are limits, not permission to widen a narrow policy automatically.
+The supported ceiling is exactly the physical workspace on macOS, with the existing
+native client settings and real login. Claude, Codex, Cursor (`agent`) and
+Antigravity (`agy`) use their existing measured native workspace commands.
+Smaller scopes, Linux, providers without a measured native writer, external
+state-home grants, local executors and command overrides are refused. These are limits, not permission to widen a narrow policy automatically.
 Provider rationale, an executable policy example and measurement limits:
 [writing-subtask RFC](../../../../docs/tasks/2026-12-03-writing-subtasks-199.md).
+
+Provider selection is inherited, not chosen by the child. An explicit parent
+provider is pinned in every child, with no fallback; an omitted, empty or JSON
+null declaration inherits that provider. A parent without a provider produces
+children without a provider: at execution they try the configured priority in
+order, limited to the approved `providers` ceiling and existing native writers.
+Unavailable clients can fall through to the next approved candidate. A child
+cannot override either mode. A provider actually used by an automatic parent is
+not a new pin: the approved parent configuration remains automatic.
 
 Each child receives its own approval/digest and derived execution consent from the
 parent. Parent revocation, edited definitions and lost run consent invalidate it
 at claim and again at launch. Children run exclusively at the existing capacity
-of 1, return only to the parent, and cannot declare another child batch. Parent
+of 1, return only to the parent, and cannot declare another child batch. Their
+router path sends only the approved definition, never loads JIT, global prompts,
+history or continuity, and never saves conversations, summaries or continuity. Parent
 wait/synthesis and cancellation use the same lifecycle as review batches.
 
 Never call `create.sh` inside a provider to add children: it fails before opening
