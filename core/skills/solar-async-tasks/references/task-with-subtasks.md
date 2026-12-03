@@ -18,9 +18,9 @@ effect and maximum access. A legacy parent without this policy authorizes no
 new children.
 
 The catalog shape, template inputs and execution restrictions are specified in
-[restricted text review](../../../docs/restricted-review-profile.md). Initially,
-materialization supports read-only Claude `text_only_review_v1` envelopes.
-Other-provider restricted readers remain unsupported.
+[restricted text review](../../../docs/restricted-review-profile.md). Version 1 materializes only verified read-only review envelopes; it does not
+inherit arbitrary parent writing permissions. Other-provider support follows the
+restricted profile registry. See the writing route below for version 2.
 
 ## Declare only those approved definitions
 
@@ -72,3 +72,30 @@ wait condition and is removed on unblock; do not use it as an execution-2 signal
 `## Subtask results` is the synthesis input. Depth is one; a restricted child's
 `<subtasks>` text is inert. Legacy children without recorded provenance do not
 become executable merely because they name a parent.
+
+## Writing children (policy version 2)
+
+A v2 `subtask_policy` approves exact templates with empty `inputs`, a write
+`max_access` and a provider list containing only `claude`. The parent chooses a
+nonempty subset in its `<subtasks>` block. The title/body must exactly match an
+approved template. Only one immutable batch is accepted; retries reuse its IDs.
+The parent must explicitly declare writing access covering the physical workspace
+and every child resource, matching object/scope/effect and valid run authorization.
+The supported ceiling is exactly the physical workspace on macOS, with the same
+Claude client, native settings and real login. Smaller scopes, Linux, other
+providers, external state-home grants, local executors and command overrides are
+refused. These are limits, not permission to widen a narrow policy automatically.
+Provider rationale, an executable policy example and measurement limits:
+[writing-subtask RFC](../../../../docs/tasks/2026-12-03-writing-subtasks-199.md).
+
+Each child receives its own approval/digest and derived execution consent from the
+parent. Parent revocation, edited definitions and lost run consent invalidate it
+at claim and again at launch. Children run exclusively at the existing capacity
+of 1, return only to the parent, and cannot declare another child batch. Parent
+wait/synthesis and cancellation use the same lifecycle as review batches.
+
+Never call `create.sh` inside a provider to add children: it fails before opening
+the runtime and points to `<subtasks>`. Its legacy `--parent-task-id` and
+`--subtask-key` route is also refused, instead of creating nonexecutable rows.
+`SOLAR_TASK_ID` identifies the currently executing task alongside
+`SOLAR_TASK_TOKEN`; neither variable alone grants approval or authorizes a child.

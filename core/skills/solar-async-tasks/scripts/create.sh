@@ -3,6 +3,11 @@
 # Create a task through solar-state. Nothing is written under async-tasks/.
 # Default status is draft. --queued creates it already queued.
 
+if [[ -n "${SOLAR_TASK_TOKEN:-}" || -n "${SOLAR_TASK_ID:-}" ]]; then
+    echo 'Error: create.sh cannot create tasks from an executing provider. Return an approved <subtasks> block; the worker materializes children outside the provider sandbox.' >&2
+    exit 1
+fi
+
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=task_lib.sh
 source "$SCRIPT_DIR/task_lib.sh"
@@ -13,8 +18,6 @@ SCHEDULED_TIME=""
 BODY_FILE=""
 PROVIDER=""
 METADATA_JSON=""
-PARENT_TASK_ID=""
-SUBTASK_KEY=""
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -24,8 +27,10 @@ while [[ $# -gt 0 ]]; do
         --body-file)      BODY_FILE="$2"; shift 2 ;;
         --provider)       PROVIDER="$2"; shift 2 ;;
         --metadata)       METADATA_JSON="$2"; shift 2 ;;
-        --parent-task-id) PARENT_TASK_ID="$2"; shift 2 ;;
-        --subtask-key)    SUBTASK_KEY="$2"; shift 2 ;;
+        --parent-task-id|--subtask-key)
+            echo 'Error: legacy child creation is not executable. Return an approved <subtasks> block from the parent instead.' >&2
+            exit 1
+            ;;
         --origin-channel|--origin-chat-id|--origin-request-id)
             echo "Unknown option: $1 (use --metadata JSON)" >&2
             exit 1
@@ -41,11 +46,6 @@ DESCRIPTION="${2:-}"
 
 if [[ -z "$TITLE" ]]; then
     echo "Usage: create.sh [OPTIONS] \"Task Title\" [\"Description\"]" >&2
-    exit 1
-fi
-
-if [[ "$DEST" != "queued" && ( -n "$PARENT_TASK_ID" || -n "$SUBTASK_KEY" ) ]]; then
-    echo "Error: --parent-task-id and --subtask-key require --queued." >&2
     exit 1
 fi
 
@@ -67,8 +67,6 @@ export SOLAR_CREATE_DEST="$DEST"
 export SOLAR_CREATE_PRIORITY="$PRIORITY"
 export SOLAR_CREATE_SCHEDULED="${SCHEDULED_TIME:-}"
 export SOLAR_CREATE_PROVIDER="${PROVIDER:-}"
-export SOLAR_CREATE_PARENT="${PARENT_TASK_ID:-}"
-export SOLAR_CREATE_KEY="${SUBTASK_KEY:-}"
 export SOLAR_CREATE_META="${METADATA_JSON:-}"
 export SOLAR_CREATE_CREATED="$CREATED"
 export SOLAR_STATE_PY
@@ -130,8 +128,6 @@ if dest == "queued":
     fields.append(("recurring", "false"))
     for name, env in (
         ("provider", "SOLAR_CREATE_PROVIDER"),
-        ("parent_task_id", "SOLAR_CREATE_PARENT"),
-        ("subtask_key", "SOLAR_CREATE_KEY"),
     ):
         value = os.environ.get(env) or ""
         if value:
@@ -161,25 +157,6 @@ if proc.returncode != 0:
     sys.exit(proc.returncode)
 created = json.loads(proc.stdout)
 task_id = created["id"]
-parent = os.environ.get("SOLAR_CREATE_PARENT") or ""
-key = os.environ.get("SOLAR_CREATE_KEY") or ""
-if parent:
-    # The child already carries parent_task_id. The link row needs the parent
-    # to be a row; a child published on its own still stands.
-    state = os.environ["SOLAR_STATE_PY"]
-    known = subprocess.run(
-        [sys.executable, state, "task", "status", parent],
-        text=True, capture_output=True,
-    )
-    if known.returncode == 0:
-        link = [sys.executable, state, "task", "link", parent, task_id]
-        if key:
-            link.extend(["--key", key])
-        linked = subprocess.run(link, text=True, capture_output=True)
-        if linked.returncode != 0:
-            detail = (linked.stderr or linked.stdout or "task link failed").strip()
-            print(detail, file=sys.stderr)
-            sys.exit(linked.returncode)
 print(f"Task created: {task_id}")
 print(f"ID: {task_id}")
 PY

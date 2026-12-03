@@ -363,37 +363,27 @@ def _create(root, *args, tmp_path=None):
     return proc
 
 
-def test_create_writes_the_child_identity_into_the_published_file(tmp_path):
+def test_create_refuses_legacy_child_identity_without_publishing_a_row(tmp_path):
     root = make_root(tmp_path)
     body = tmp_path / "child.md"
-    body.write_text("Revisa la parte A.\n", encoding="utf-8")
-
+    body.write_text("Review part A.\n", encoding="utf-8")
     proc = _create(root, "--queued", "--parent-task-id", "parent-0001-aaaa",
-                   "--subtask-key", "parent00-1-deadbeef", "--body-file", str(body), "Uno")
-    assert proc.returncode == 0, proc.stdout + proc.stderr
-
-    created = children_files(root)
-    assert len(created) == 1
-    text = created[0].read_text(encoding="utf-8")
-    # In the file as published, not added by a later write.
-    assert 'parent_task_id: "parent-0001-aaaa"' in text
-    assert 'subtask_key: "parent00-1-deadbeef"' in text
-    head = text.split("---")[1]
-    assert "parent_task_id:" in head and "subtask_key:" in head
-    # A child still does not notify.
-    assert "notify_when" not in text
+                   "--subtask-key", "parent00-1-deadbeef", "--body-file", str(body), "One")
+    assert proc.returncode == 1
+    assert "<subtasks>" in proc.stderr and "not executable" in proc.stderr
+    assert not children_files(root)
 
 
 def test_create_refuses_the_identity_flags_without_queued(tmp_path):
     root = make_root(tmp_path)
     proc = _create(root, "--parent-task-id", "parent-0001-aaaa", "Uno")
     assert proc.returncode == 1
-    assert "require --queued" in proc.stderr
+    assert "<subtasks>" in proc.stderr
     assert not list((root / "drafts").glob("*.md"))
 
     proc = _create(root, "--subtask-key", "k1", "Uno")
     assert proc.returncode == 1
-    assert "require --queued" in proc.stderr
+    assert "<subtasks>" in proc.stderr
     assert not list((root / "drafts").glob("*.md"))
 
 

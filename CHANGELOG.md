@@ -6,6 +6,12 @@ The format is based on Keep a Changelog.
 
 ## [Unreleased]
 
+### Added
+- tasks: approved v2 writing-subtask batches inherit bounded parent authority, select exact templates at runtime and retain atomic materialization, revocation, sequential admission and parent synthesis. The first verified native route is Claude on macOS with the whole physical workspace; narrower scopes and other clients/platforms are refused.
+
+### Fixed
+- tasks: provider-side `create.sh` and legacy child creation fail explicitly with `<subtasks>` guidance before opening runtime state; both executor entry points export `SOLAR_TASK_ID` alongside the execution token.
+
 ## [0.65.1] - 2026-11-30
 
 ### Changed

@@ -1311,8 +1311,36 @@ def _failed_after_audit(
     return _failed(request_id, error_code, error, provider_used)
 
 
+def _writing_route(payload):
+    """Use the already verified native workspace writer, without new grants or fallback."""
+    identity = payload.get("execution")
+    request_id = str(payload.get("request_id") or "unknown")
+    try:
+        if (not isinstance(identity, dict) or set(identity) != {"task_id", "token", "profile"}
+                or identity["profile"] != "native_write_v1"
+                or payload.get("channel") != "async-task" or payload.get("state_home")):
+            raise solar_state.StateError("subtask_authorization_required")
+        with solar_state.session() as store:
+            snapshot = store.writing_child_snapshot(identity["task_id"], identity["token"])
+        provider = snapshot["fields"]["provider"]
+        if (payload.get("provider") != provider or provider != "claude"
+                or os.getenv("SOLAR_ROUTER_CLAUDE_CMD") or os.getenv("SOLAR_AI_CLAUDE_CMD")):
+            raise solar_state.StateError("subtask_authorization_required")
+        # The default command is the measured one. Preserve the client's real
+        # login/config and its own sandbox, as for the approved parent.
+        payload = dict(payload)
+        payload.pop("execution")
+        payload["text"] = snapshot["definition"]
+        payload["mode"] = "direct_only"
+        return _route(json.dumps(payload))
+    except solar_state.StateError as exc:
+        return _failed(request_id, "subtask_authorization_required", str(exc))
+
+
 def _restricted_route(payload, *, stream=False):
     """An internal ID/token-bound execution; no interactive context or decisions."""
+    if isinstance(payload.get("execution"), dict) and payload["execution"].get("profile") == "native_write_v1":
+        return _writing_route(payload)
     from execution_profiles import ProfileError, verify_envelope, verify_sources
     request_id = str(payload.get("request_id") or "unknown")
     identity = payload.get("execution")

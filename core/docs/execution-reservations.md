@@ -41,6 +41,9 @@ An unattached claim returned by a hook or failed start releases immediately. End
 write more execution state; queued recurrences wait with `execution_ending`. See the
 [deferred release and schema upgrade](async-supervisor.md#deferred-release-and-schema-upgrade-39).
 
+Both executor entry points export `SOLAR_TASK_ID` next to `SOLAR_TASK_TOKEN`
+for provider context; the ID is informational and does not replace token validation.
+
 The executor (`execute_active.py`) attaches its pid and start time to the reservation and renews
 the lease every 30 seconds (`lease_expires_at`, 300 s by default). `task_adopt` replaces the token
 only when the previous owner cannot be running: a manual activation no executor attached to yet,
@@ -96,7 +99,12 @@ Nothing is converted, and no `v3:` re-approval is needed.
 `task_authorizations` records the provenance of a derived (subtask) authorization: parent, parent
 digest, manifest digest and key, once per parent and key. A claim of a derived task is refused
 (`parent_revoked`) when the parent is cancelled, archived, errored, returned to draft or has a
-cancellation request. Children are materialized transactionally through `Session.materialize_children`; their exact approved templates and immutable inputs are revalidated with provenance at claim. See `restricted-review-profile.md`. Subtasks created
+cancellation request. Children are materialized transactionally through `Session.materialize_children`; their exact approved templates and immutable inputs are revalidated with provenance at claim. Version 2 writing batches instead bind provenance to the canonical subtask policy,
+require a bounded subset of parent writing access and inherit execution consent
+for each exact child digest. Their native workspace writer is not a reader profile
+and remains exclusive; provider/platform limits and examples are in
+`core/skills/solar-async-tasks/references/task-with-subtasks.md`. See
+`restricted-review-profile.md` for v1 review batches. Subtasks created
 before it have no record: `Session.legacy_children()` lists them (read-only, shown by the cutover),
 and no record is ever inferred from `parent_task_id`. They remain nonexecutable without provenance.
 
