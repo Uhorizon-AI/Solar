@@ -6,6 +6,8 @@ The format is based on Keep a Changelog.
 
 ## [Unreleased]
 
+## [0.66.0] - 2026-12-03
+
 ### Added
 - tasks: approved v2 writing-subtask batches inherit bounded parent authority, select exact templates at runtime and retain atomic materialization, revocation, sequential admission and parent synthesis. Measured native clients on macOS use the whole physical workspace; narrower scopes, other platforms and unverified writers are refused.
 
