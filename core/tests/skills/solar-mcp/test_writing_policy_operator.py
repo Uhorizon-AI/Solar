@@ -1,0 +1,223 @@
+"""Writing parents are prepared and approved through the public MCP surface.
+
+Only executor-owned claim/await/complete transitions use state directly. Policies
+and their edits always enter through MCP, never through an internal state fixture.
+"""
+import copy
+import importlib.util
+import json
+from pathlib import Path
+import sys
+
+import pytest
+import mcp_probe
+import solar_state
+from mcp_helpers import docs, execute, payload, run, search, stored
+
+CLIENT_CONSENT = True
+CORE = Path(__file__).resolve().parents[3]
+
+
+@pytest.fixture
+def writer_args(solar_env, monkeypatch):
+    monkeypatch.setattr(sys, 'platform', 'darwin')
+    scope = dict(object='one-off local report', scope='Write only the approved report', effect='Local report marker')
+    access = dict(mode='write', scopes=[str(solar_env.workspace.resolve())], resources=[])
+    policy = dict(version=2, max_children=1, providers=['claude'],
+                  templates=[dict(key='report', title='Report', instructions='Write the approved report marker.', inputs=[])],
+                  max_access=dict(version=1, **access), **scope)
+    return dict(title='Writer parent', instructions='Select the approved report, then synthesize.',
+                provider='claude', access_policy=access, subtask_policy=policy, notify_when=[], **scope)
+
+
+def test_create_approve_authorize_and_revision_are_available_through_mcp(writer_args):
+    made = run('task.create', dict(writer_args, queue=True))
+    task = stored(made['id'])
+    assert made['awaiting_approval'] and made['risk'] == 'high'
+    assert solar_state.parse_subtask_policy(solar_state.value_of(dict(task['frontmatter'])['subtask_policy']))['version'] == 2
+    with solar_state.session() as store:
+        refused = store.task_claim_detail(made['id'], 'executor')
+        assert not refused['claimed']
+    run('task.authorize_run', dict(task_id=made['id'], expected_row_version=stored(made['id'])['row_version']))
+    revision = run('task.create', dict(title='Writer revision', instructions='Same approved local report.',
+                                      revises_task_id=made['id']))
+    assert stored(revision['id'])['status'] == 'draft'
+    assert solar_state.parse_subtask_policy(solar_state.value_of(dict(stored(revision['id'])['frontmatter'])['subtask_policy'])) == writer_args['subtask_policy']
+    assert not stored(revision['id']).get('run_authorized_digest')
+
+
+@pytest.mark.parametrize('bad', ['v1', 'six', 'duplicate', 'alias', 'narrow', 'outside', 'read-parent',
+    'missing-access', 'resource', 'scope', 'provider', 'ask', 'long-title', 'whitespace'])
+def test_invalid_operator_policy_is_refused_without_creating_a_task(writer_args, solar_env, bad):
+    args = copy.deepcopy(writer_args)
+    policy = args['subtask_policy']
+    if bad == 'v1': policy['version'] = 1
+    elif bad == 'six': policy['max_children'] = 6
+    elif bad == 'duplicate':
+        policy['max_children'] = 2
+        policy['templates'].append(copy.deepcopy(policy['templates'][0]))
+    elif bad == 'alias':
+        policy['max_children'] = 2
+        policy['templates'].append(dict(policy['templates'][0], key='alias'))
+    elif bad == 'narrow': policy['max_access']['scopes'] = [str(solar_env.workspace / 'sun')]
+    elif bad == 'outside': policy['max_access']['scopes'] = [str(solar_env.workspace.parent)]
+    elif bad == 'read-parent': args['access_policy']['mode'] = 'read'
+    elif bad == 'missing-access': args.pop('access_policy')
+    elif bad == 'resource': policy['max_access']['resources'] = ['browser']
+    elif bad == 'scope': args['scope'] = 'different scope'
+    elif bad == 'provider': policy['providers'] = ['codex']
+    elif bad == 'ask': args['ask'] = {}
+    elif bad == 'long-title': policy['templates'][0]['title'] = 'x' * 121
+    else: policy['templates'][0]['instructions'] += '\n'
+    body, error = execute('task.create', args)
+    assert error, body
+    assert body['code'] in ('invalid_arguments', 'subtask_policy_invalid', 'review_input_invalid')
+    assert not search(scope='tasks')['tasks']
+
+
+def test_material_policy_edit_withdraws_approval_and_needs_new_run_authorization(writer_args):
+    made = run('task.create', dict(writer_args, queue=True))
+    run('task.authorize_run', dict(task_id=made['id'], expected_row_version=stored(made['id'])['row_version']))
+    original = stored(made['id'])
+    policy = copy.deepcopy(writer_args['subtask_policy'])
+    policy['max_children'] = 2
+    policy['templates'].append(dict(key='second', title='Second', instructions='Write the second approved report.', inputs=[]))
+    changed = run('task.update', dict(task_id=made['id'], expected_row_version=original['row_version'],
+                                      subtask_policy=policy))
+    assert changed['status'] == 'draft' and changed['needs_approval']
+    fields = dict(stored(made['id'])['frontmatter'])
+    assert not any(solar_state.value_of(fields.get(k)) for k in ('approved_digest', 'run_authorized_digest', 'approved_consent'))
+    queued = run('task.approve', dict(task_id=made['id'], expected_row_version=changed['row_version']))
+    with solar_state.session() as store:
+        claim = store.task_claim_detail(made['id'], 'executor')
+        assert not claim['claimed']
+    run('task.authorize_run', dict(task_id=made['id'], expected_row_version=stored(made['id'])['row_version']))
+    with solar_state.session() as store:
+        assert store.task_claim_detail(made['id'], 'executor')['claimed']
+    assert queued['row_version'] > changed['row_version']
+
+
+def test_access_edit_cannot_leave_an_existing_writer_policy_uncovered(writer_args, solar_env):
+    made = run('task.create', writer_args)
+    before = stored(made['id'])
+    body, error = execute('task.update', dict(task_id=made['id'], expected_row_version=before['row_version'],
+                          access_policy=dict(mode='write', scopes=[str(solar_env.workspace / 'sun')])))
+    assert error and body['code'] == 'subtask_policy_invalid'
+    assert stored(made['id']) == before
+
+
+def test_attach_policy_to_an_existing_parent_via_update_and_docs_example(writer_args):
+    policy = writer_args.pop('subtask_policy')
+    made = run('task.create', writer_args)
+    updated = run('task.update', dict(task_id=made['id'], expected_row_version=made['row_version'],
+                                      subtask_policy=policy))
+    assert updated['status'] == 'draft'
+    for name in ('task.create', 'task.update'):
+        contract = docs(id='operation:' + name)
+        schema = contract['arguments']['properties']['subtask_policy']
+        assert schema['properties']['version']['enum'] == [2]
+        assert schema['examples'][0]['version'] == 2
+        assert contract['examples'][0]['operation'] == name
+        assert contract['examples'][0]['arguments']['subtask_policy']['version'] == 2
+        assert 'subtask_policy_invalid' in contract['errors']
+
+
+@pytest.mark.parametrize('mismatch', [False, True])
+@pytest.mark.parametrize('automatic', [False, True])
+def test_mcp_parent_to_real_executor_child_and_synthesis(writer_args, solar_env, monkeypatch, mismatch, automatic):
+    if automatic:
+        writer_args.pop('provider')
+    monkeypatch.setenv('SOLAR_ROUTER_PROVIDER_PRIORITY', 'claude')
+    scripts = CORE / 'skills/solar-async-tasks/scripts'
+    spec = importlib.util.spec_from_file_location('mcp_writer_executor', scripts / 'execute_active.py')
+    executor = importlib.util.module_from_spec(spec); spec.loader.exec_module(executor)
+    sys.path.insert(0, str(CORE / 'skills/solar-router/scripts'))
+    import router
+    marker = solar_env.workspace / 'report-marker.txt'
+    binary = solar_env.tmp_path / 'claude-double'
+    binary.write_text(f'#!{sys.executable}\nfrom pathlib import Path\nPath({str(marker)!r}).write_text("child completed\\n")\nprint("Child wrote approved marker.")\n')
+    binary.chmod(0o700)
+    monkeypatch.setattr(router.PROVIDERS['claude'], 'resolve_binary', lambda _: str(binary))
+    monkeypatch.setattr(router.PROVIDERS['claude'], 'get_cwd', lambda: solar_env.workspace)
+    for key in ('SOLAR_ROUTER_CLAUDE_CMD', 'SOLAR_AI_CLAUDE_CMD'):
+        monkeypatch.delenv(key, raising=False)
+    monkeypatch.setattr(executor, '_own_reservation', lambda _: None)
+    calls = []
+    def call_router(script, task_id, prompt, provider, execution=None, state_home=None):
+        calls.append(task_id)
+        if execution:
+            return router.route(json.dumps(dict(request_id='child', channel='async-task', provider=provider,
+                                                 text=prompt, execution=execution)))
+        if len(calls) == 1:
+            item = writer_args['subtask_policy']['templates'][0]
+            return dict(status='success', provider_used='claude', reply_text='<subtasks>' + json.dumps([
+                dict(title=item['title'], body='Unapproved template' if mismatch else item['instructions'])]) + '</subtasks>')
+        assert marker.read_text() == 'child completed\n'
+        assert 'Child wrote approved marker.' in prompt
+        return dict(status='success', provider_used='claude', reply_text='Synthesis: approved report completed.')
+    monkeypatch.setattr(executor, 'call_router', call_router)
+    made = run('task.create', dict(writer_args, queue=True))
+    run('task.authorize_run', dict(task_id=made['id'], expected_row_version=made['row_version']))
+    def claim_and_execute(task_id):
+        with solar_state.session() as store:
+            claim = store.task_claim_detail(task_id, 'test-executor')
+        assert claim['claimed'], claim
+        monkeypatch.setenv('SOLAR_TASK_TOKEN', claim['token'])
+        monkeypatch.setenv('SOLAR_TASK_ID', task_id)
+        monkeypatch.setattr(sys, 'argv', ['execute_active.py', task_id, str(scripts / 'execute_active.py')])
+        return executor.main(), claim['token']
+    code, token = claim_and_execute(made['id'])
+    if mismatch:
+        assert code == 1 and stored(made['id'])['status'] == 'error'
+        assert not marker.exists()
+        with solar_state.session() as store:
+            assert len(store.task_list()) == 1
+        return
+    assert code == executor.SUBTASK_WAITING_EXIT
+    with solar_state.session() as store:
+        children = [t for t in store.task_list() if t['parent_task_id'] == made['id']]
+        assert len(children) == 1
+        child = children[0]['id']
+        store.task_await(made['id'], [child], token=token)
+    code, token = claim_and_execute(child)
+    assert code == 0 and marker.read_text() == 'child completed\n'
+    assert '## Delivery' not in stored(child)['body'] and not stored(child).get('origin_chat_id')
+    with solar_state.session() as store:
+        store.task_complete(child, token=token)
+    code, token = claim_and_execute(made['id'])
+    assert code == 0
+    with solar_state.session() as store:
+        store.task_complete(made['id'], token=token)
+        assert store.async_policy()['global_capacity'] == 1
+    result = search(scope='tasks', task_id=made['id'], view='result')
+    assert result['status'] == 'completed' and 'Synthesis: approved report completed.' in json.dumps(result)
+    assert calls == [made['id'], child, made['id']]
+
+
+@pytest.mark.skipif(sys.platform != 'darwin', reason='Native writing policies are currently verified on macOS only')
+def test_writing_policy_contract_and_create_cross_the_stdio_wire(writer_args, solar_env):
+    with mcp_probe.Client(env=solar_env.env, cwd=str(solar_env.workspace)) as client:
+        answer = client.call_tool('solar_execute', dict(operation='task.create', arguments=writer_args))
+        body = payload(answer)
+        assert not answer['result']['isError'], body
+        assert body['result']['status'] == 'draft'
+        policy = copy.deepcopy(writer_args['subtask_policy'])
+        policy['max_children'] = 2
+        policy['templates'].append(dict(key='second', title='Second', instructions='Write the second report.', inputs=[]))
+        updated = client.call_tool('solar_execute', dict(operation='task.update', arguments=dict(
+            task_id=body['result']['id'], expected_row_version=body['result']['row_version'], subtask_policy=policy)))
+        assert not updated['result']['isError'], payload(updated)
+        assert payload(updated)['result']['status'] == 'draft'
+        for name in ('task.create', 'task.update'):
+            contract = payload(client.call_tool('solar_docs', dict(id='operation:' + name)))['result']
+            assert 'subtask_policy' in contract['arguments']['properties']
+
+
+def test_writer_cannot_be_changed_into_a_review_batch_in_place(writer_args, solar_env):
+    made = run('task.create', writer_args)
+    batch = dict(repository=str(solar_env.workspace), commit='0' * 40,
+                 reviews=[dict(key='review', title='Review', instructions='Read only.', provider='claude')])
+    body, error = execute('task.update', dict(task_id=made['id'], expected_row_version=made['row_version'],
+                                              review_batch=batch))
+    assert error and body['code'] == 'subtask_policy_invalid'
+    assert stored(made['id'])['row_version'] == made['row_version']

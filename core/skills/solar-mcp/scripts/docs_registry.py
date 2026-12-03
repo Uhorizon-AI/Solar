@@ -11,6 +11,7 @@ Reading never executes anything, grants nothing and never accepts a path.
 from __future__ import annotations
 
 import hashlib
+import json
 import re
 import sys
 from pathlib import Path
@@ -96,6 +97,20 @@ def operation_contract(name: str) -> dict:
                         "approval_expired", "approval_consumed", "approval_scope_mismatch"],
                     call="solar_execute operation=%s arguments={...per the schema above}" % name,
                     governance=_GOVERNANCE_NOTE)
+    if name in ("task.create", "task.update"):
+        policy = json.loads(json.dumps(operations._WRITING_SUBTASK_POLICY["examples"][0]))
+        arguments = dict(subtask_policy=policy)
+        if name == "task.create":
+            arguments.update(title="One-off writing parent", instructions="Select the approved report, then synthesize.",
+                             provider="claude", access_policy=dict(mode="write", scopes=["/physical/workspace"], resources=[]),
+                             **{key: policy[key] for key in ("object", "scope", "effect")})
+        else:
+            arguments.update(task_id="<task-id>", expected_row_version=1)
+        contract["examples"] = [dict(operation=name, arguments=arguments)]
+        contract["example_notes"] = ("Replace /physical/workspace with the physical workspace in both policies. "
+                                     "For update, read the current task_id and row_version first; the stored parent "
+                                     "must already cover the policy's access and matching object/scope/effect. "
+                                     "Queue/approve content, then task.authorize_run before executing a writing parent.")
     if op.external_communication:
         contract["external_communication"] = True
     if op.refuses_mandate:

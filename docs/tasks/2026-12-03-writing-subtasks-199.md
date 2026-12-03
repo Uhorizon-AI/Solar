@@ -11,7 +11,7 @@ Allow an approved parent to select writing children at runtime, preserving its b
 
 ## Scope
 
-- Change state policy validation/materialization/provenance, the worker and router launch boundary, `create.sh`, execution identity, documentation and regression tests.
+- Change state policy validation/materialization/provenance, the worker and router launch boundary, `create.sh`, execution identity, MCP `task.create` / `task.update`, documented operation contracts, and regression tests.
 - Preserve v1 restricted review batches, production capacity 1, native client sandbox settings, real login/configuration, and the runtime state lock location.
 - No installation, release, merge, external delivery, or new provider access.
 
@@ -24,6 +24,29 @@ Allow an approved parent to select writing children at runtime, preserving its b
 - ✅ Provider-side `create.sh` fails before runtime discovery with guidance to return `<subtasks>`. Legacy parent/key options also fail explicitly.
 - ✅ `SOLAR_TASK_ID` accompanies `SOLAR_TASK_TOKEN` in both executor entry points.
 - ✅ Focused regression tests and required skill validation pass. Published CI gates the updated SHA separately.
+
+## Operator completion (issue #199)
+
+The engine at `fe495e9` was functional but incomplete: the MCP operator rejected
+`subtask_policy` with `arguments.task.create.subtask_policy: not accepted`.
+Policies injected directly into internal state were not acceptance evidence for
+the operator workflow. This issue is complete only with the MCP surface.
+
+The same v2 policy object is now accepted by `task.create` and `task.update`.
+Preparation validates canonical engine shape and effective parent coverage before
+persisting any task; exact templates also fit the executor parser. Questions,
+reviews, v1 batches and writer policies use separate routes. Revisions retain v2
+bounds, while material updates invalidate approval and run authorization. Full
+examples are returned by both operation contracts. A policy never authorizes
+execution merely by being stored or queued.
+
+Acceptance exercises a parent created through MCP, explicit authorization,
+`<subtasks>` declarations, a native-client double writing an isolated marker,
+and parent synthesis. Negative cases cover mismatched templates, narrower scope,
+missing parent coverage, material policy edits and fresh run authorization.
+A separate one-off real provider run through the updated MCP server is required;
+its task/result and marker digest are recorded in the PR. No release or merge is
+part of this validation.
 
 ## RFC decision: provider boundary
 
@@ -83,7 +106,8 @@ Instructions, scopes and providers are never invented at materialization. A chan
 ## Checks to run
 
 ```bash
-uv run --project core/tests pytest core/tests/skills/solar-state core/tests/skills/solar-async-tasks core/tests/skills/solar-router -q
+uv run --project core/tests pytest core/tests/skills/solar-state core/tests/skills/solar-async-tasks core/tests/skills/solar-router core/tests/skills/solar-mcp -q
+python3 core/skills/solar-skill-creator/scripts/package_skill.py core/skills/solar-mcp /tmp
 python3 core/skills/solar-skill-creator/scripts/package_skill.py core/skills/solar-state /tmp
 python3 core/skills/solar-skill-creator/scripts/package_skill.py core/skills/solar-async-tasks /tmp
 python3 core/skills/solar-skill-creator/scripts/package_skill.py core/skills/solar-router /tmp

@@ -88,6 +88,14 @@ the same limit: nothing that runs unconfined starts without `task.authorize_run`
 keep their form. Do not claim to verify conversational authority from caller-supplied fields. See
 [references/approvals.md](references/approvals.md) for trust boundaries and operator recovery.
 
+## Writing parent policies
+
+`task.create` and `task.update` accept a material `subtask_policy` v2 object.
+The operator validates the effective parent access, native writer/provider limits
+and exact templates before storing. Queueing never bypasses `task.authorize_run`;
+a material edit withdraws both approvals. Read the operation contracts for full
+examples and [the lifecycle](../solar-async-tasks/references/task-with-subtasks.md).
+
 ## Resources (open)
 
 | URI | What it serves |

@@ -75,6 +75,52 @@ become executable merely because they name a parent.
 
 ## Writing children (policy version 2)
 
+### Prepare through MCP
+
+Pass `subtask_policy` as an object to `solar_execute operation=task.create` or
+`task.update`. Read `solar_docs id=operation:task.create` / `task.update` for
+closed schemas and complete examples. Do not write task state or use `create.sh`
+from a provider. The operator validates the same canonical v2 engine policy,
+exact unique templates (at most five), the physical workspace write ceiling,
+parent write access/resources and matching object/scope/effect before storage.
+Titles and instructions must fit the subtask parser and have no surrounding
+whitespace. Writing policies cannot be combined with questions, reviews, review
+batches, restricted profiles, local executors or state-home grants.
+
+Create returns a draft; `queue: true` also approves its content. A writing parent
+still needs `task.authorize_run` for the exact queued definition. A material
+`task.update`, including changing the policy, returns a queued task to draft and
+withdraws both content approval and run authorization. Reapprove and authorize it
+again before execution. Effective fields are revalidated on every edit, so
+changing access or provider cannot leave an uncovered policy. A revision of a
+writing parent retains its bounded policy and starts without authorization.
+The parent must already cover an attached policy when using `task.update`.
+
+Example (replace `/physical/workspace` in both access declarations):
+
+```json
+{
+  "operation": "task.create",
+  "arguments": {
+    "title": "One-off writing parent",
+    "instructions": "Select the approved report, then synthesize.",
+    "provider": "claude",
+    "object": "local report",
+    "scope": "Write the approved report",
+    "effect": "Local report file",
+    "access_policy": {"mode": "write", "scopes": ["/physical/workspace"], "resources": []},
+    "subtask_policy": {
+      "version": 2, "max_children": 1, "providers": ["claude"],
+      "object": "local report", "scope": "Write the approved report", "effect": "Local report file",
+      "max_access": {"version": 1, "mode": "write", "scopes": ["/physical/workspace"], "resources": []},
+      "templates": [{"key": "report", "title": "Report", "instructions": "Write the approved local report.", "inputs": []}]
+    }
+  }
+}
+```
+
+### Execute the approved batch
+
 A v2 `subtask_policy` approves exact templates with empty `inputs`, a write
 `max_access` and an approved native-provider ceiling. The parent chooses a
 nonempty subset in its `<subtasks>` block. The title/body must exactly match an
