@@ -90,8 +90,9 @@ Provider rationale, an executable policy example and measurement limits:
 [writing-subtask RFC](../../../../docs/tasks/2026-12-03-writing-subtasks-199.md).
 
 Provider selection is inherited, not chosen by the child. An explicit parent
-provider is pinned in every child, with no fallback; an omitted, empty or JSON
-null declaration inherits that provider. A parent without a provider produces
+provider is pinned in every child, with no fallback. Four declaration forms
+mean inherit: omitted `provider`, JSON `null`, an empty string, or a string
+containing only whitespace. A parent without a provider produces
 children without a provider: at execution they try the configured priority in
 order, limited to the approved `providers` ceiling and existing native writers.
 Unavailable clients can fall through to the next approved candidate. A child

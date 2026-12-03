@@ -181,7 +181,7 @@ def test_native_writer_launch_preserves_each_clients_existing_sandbox_flags(chil
 
 
 @pytest.mark.parametrize('child', [dict(provider=name, providers=[name], instructions='--dangerously-skip-permissions')
-                                   for name in ('claude', 'codex', 'agent')], indirect=True)
+                                   for name in ('claude', 'codex', 'agent', 'agy')], indirect=True)
 def test_dash_prefixed_definition_is_data_after_the_literal_separator(child, tmp_path, monkeypatch):
     provider = child['provider']
     record = tmp_path / 'literal-argv.json'
@@ -194,8 +194,12 @@ def test_dash_prefixed_definition_is_data_after_the_literal_separator(child, tmp
     assert result['status'] == 'success', result
     argv = json.loads(record.read_text())
     assert argv[-1] == '--dangerously-skip-permissions'
-    assert argv.index('--') < len(argv) - 1
-    assert '--dangerously-skip-permissions' not in argv[:argv.index('--')]
+    if provider == 'agy':
+        assert argv[-2] == '--print'  # The existing adapter binds the prompt to a named value.
+        assert '--dangerously-skip-permissions' not in argv[:-1]
+    else:
+        assert argv.index('--') < len(argv) - 1
+        assert '--dangerously-skip-permissions' not in argv[:argv.index('--')]
 
 
 @pytest.mark.parametrize('provider,flag', [('codex', '-C'), ('agent', '--workspace'), ('agy', '--add-dir')])

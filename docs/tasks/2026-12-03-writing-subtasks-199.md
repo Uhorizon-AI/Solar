@@ -2,7 +2,7 @@
 
 **Triage level:** standard
 **Date:** 2026-12-03
-**Status:** review blockers corrected; published CI pending for the updated commit
+**Status:** implemented; exact-SHA validation recorded in PR #200
 **Issue:** https://github.com/Uhorizon-AI/Solar/issues/199
 
 ## Objective
@@ -41,7 +41,7 @@ The first writing route therefore accepts exactly the physical workspace as its 
 
 This inherits the parent's native permission environment. It does not replace the client's sandbox or guarantee isolation from user-configured extra allow rules, MCP effects, temporary folders, or hard links. Those existing client limits remain documented in `docs/solar-scope-and-enforcement.md`. `access_policy.resources` reserves Solar resources, not client/network permissions. Changing user configuration during a parent/child run is outside this inheritance contract. This change performs no new live-client confinement measurements; the tests use isolated state and executable doubles. A narrower scope or another platform/provider requires its own measured adapter/RFC before enabling it.
 
-Provider configuration is inherited exactly: a pinned parent pins its children; an automatic parent leaves the child provider absent so the configured priority is resolved at execution, restricted to the approved `providers` ceiling. Explicit child overrides are rejected, including pinning an automatic parent. Omitted, empty and JSON null declarations all mean inherit. A failed automatic candidate can fall through to the next approved native client, with authority revalidated before every attempt. Pinned failures never fall back. Failed automatic attempts can leave partial edits; they are not rolled back before fallback, so approved writing instructions should be idempotent.
+Provider configuration is inherited exactly: a pinned parent pins its children; an automatic parent leaves the child provider absent so the configured priority is resolved at execution, restricted to the approved `providers` ceiling. Explicit child overrides are rejected, including pinning an automatic parent. Omitted, empty and JSON null declarations all mean inherit. A failed automatic candidate can fall through to the next approved native client, with authority revalidated before every attempt. Pinned failures never fall back. The writer route reads runtime priority without triggering legacy configuration migration; migration belongs to the normal client/setup workflow and never expands the approved provider ceiling. Failed automatic attempts can leave partial edits; they are not rolled back before fallback, so approved writing instructions should be idempotent.
 
 The native writing route passes only the approved child definition, framed as literal prompt data so a leading dash cannot become a client option. The v2 parser accepts omitted, empty, whitespace-only and JSON null providers as inheritance; v1 validation stays unchanged. Caller text, JIT, global system prompts, history and continuity are not loaded, and conversation/summary/continuity writers are never called. Results return to the executor and parent. Regression tests exercise the real parent prompt through the parser and materialization, provider modes and fallback, revocation between attempts, conversational side-effect refusals, and native argv with executable client doubles.
 
