@@ -217,7 +217,7 @@ def _is_derived_question(arguments: dict) -> bool:
     access = arguments.get("access_policy")
     return bool(access and access.get("mode") == "read" and arguments.get("provider")
                 and arguments.get("instructions") and not access.get("resources")
-                and not any(key in arguments for key in ("ask", "review", "review_batch") + _SCHEDULE_FIELDS))
+                and not any(key in arguments for key in ("ask", "review", "review_batch", "subtask_policy") + _SCHEDULE_FIELDS))
 
 
 def _derive_allowed(arguments: dict) -> bool:
@@ -400,6 +400,48 @@ def _review_batch_fields(arguments):
                 review_input_digest=json.dumps(digest(catalog)))
 
 
+def _writing_policy_fields(merged: dict, arguments: dict) -> dict:
+    """Validate the effective writer parent before persisting any create/update.
+
+    The engine remains the authority for canonical shape and bounded native access.
+    Review/ask profiles and v1 review batches keep their separate operator route.
+    """
+    import solar_state
+
+    explicit = "subtask_policy" in arguments
+    raw = arguments["subtask_policy"] if explicit else merged.get("subtask_policy")
+    if raw is None:
+        return {}
+    if not explicit:
+        raw = solar_state.value_of(raw)
+    try:
+        policy = solar_state.parse_subtask_policy(raw)
+        if not policy or policy["version"] != 2:
+            if explicit:
+                raise solar_state.FormatError("subtask_policy must be a version 2 writing policy; use review_batch for v1")
+            return {}
+        if any(key in arguments for key in ("ask", "review", "review_batch")):
+            raise solar_state.FormatError("a writing subtask policy cannot be combined with ask, review or review_batch")
+        identities = {(template["title"], template["instructions"]) for template in policy["templates"]}
+        if len(identities) != len(policy["templates"]):
+            raise solar_state.FormatError("writing templates must have unambiguous exact title/instruction pairs")
+        for template in policy["templates"]:
+            if (len(template["title"]) > 120 or "\n" in template["title"] or "\r" in template["title"]
+                    or len(template["instructions"]) > 8000 or "\x00" in template["instructions"]
+                    or template["title"] != template["title"].strip()
+                    or template["instructions"] != template["instructions"].strip()
+                    or solar_state.definition_text(template["instructions"], template["title"]) != template["instructions"]):
+                raise solar_state.FormatError(f"writing template {template['key']} must preserve its exact executable definition (no NUL, surrounding whitespace or redundant title heading)")
+        text = solar_state.canonical_policy_text("subtask_policy", policy)
+        effective = {key: solar_state.value_of(str(value)) for key, value in merged.items()}
+        effective["subtask_policy"] = text
+        solar_state.writing_subtask_policy(effective)
+        return {"subtask_policy": text}
+    except (solar_state.StateError, ValueError, TypeError) as exc:
+        raise OperationError("subtask_policy_invalid",
+                             "Invalid writing parent policy: " + str(exc)) from None
+
+
 def _do_task_create(arguments: dict) -> dict:
     import solar_state
 
@@ -424,6 +466,9 @@ def _do_task_create(arguments: dict) -> dict:
             for key in _COPIED:
                 if key in raw and raw[key].strip():
                     copied[key] = raw[key].strip()
+            source_policy = solar_state.parse_subtask_policy(solar_state.value_of(raw.get("subtask_policy")))
+            if source_policy and source_policy["version"] == 2:
+                copied["subtask_policy"] = raw["subtask_policy"].strip()
         explicit = {key: json.dumps(arguments[key], ensure_ascii=False)
                     for key in _TEXT_FIELDS if key in arguments and key != "title"}
         merged = {**copied, **explicit}
@@ -441,6 +486,7 @@ def _do_task_create(arguments: dict) -> dict:
                                bool(merged.get("execution_profile") or "review_batch" in arguments),
                                merged.get("origin_channel"), merged.get("executor"))
             merged["state_home"] = json.dumps(effective)
+        merged.update(_writing_policy_fields(merged, arguments))
         _refuse_delivery_on_restricted(merged.get("notify_when"), merged.get("execution_profile"))
         fields += list(merged.items())
         if source_id:
@@ -540,6 +586,13 @@ def _do_task_update(arguments: dict) -> dict:
         changes.pop("state_home")  # clearing what is not there is no edit: it must not send a task back to draft
         if not changes:
             raise OperationError("no_changes", "The task has no state_home to remove.")
+    current_policy = solar_state.parse_subtask_policy(solar_state.value_of(current_fields.get("subtask_policy")))
+    if current_policy and current_policy["version"] == 2 and any(key in changes for key in ("ask", "review", "review_batch")):
+        raise OperationError("subtask_policy_invalid", "Changing a writing parent into a review or question needs a new revision.")
+    if "subtask_policy" in changes and (current_fields.get("execution_profile")
+            or (current_fields.get("subtask_policy") and
+                solar_state.parse_subtask_policy(solar_state.value_of(current_fields["subtask_policy"]))["version"] != 2)):
+        raise OperationError("subtask_policy_invalid", "Changing a restricted review or v1 batch into a writer needs a new revision.")
     if ((current_fields.get("execution_profile") and "review_batch" in changes)
             or (current_fields.get("subtask_policy") and ("review" in changes or "ask" in changes))):
         raise OperationError("review_input_invalid", "Changing between a review and a parent batch needs a new revision.")
@@ -575,6 +628,9 @@ def _do_task_update(arguments: dict) -> dict:
     _refuse_delivery_on_restricted(
         fields.get("notify_when", solar_state.value_of(current_fields.get("notify_when") or "")),
         fields.get("execution_profile") or current_fields.get("execution_profile"))
+    effective_fields = {key: value.strip() for key, value in current_fields.items()}
+    effective_fields.update(fields)
+    fields.update(_writing_policy_fields(effective_fields, changes))
     body = None
     definition = None
     title = changes.get("title", old_title)
@@ -585,8 +641,21 @@ def _do_task_update(arguments: dict) -> dict:
         heading = f"\n# {old_title}\n"
         if current["body"].startswith(heading):
             body = f"\n# {title}\n" + current["body"][len(heading):]
-    return _edit(arguments["task_id"], arguments["expected_row_version"], fields, body,
-                 "task.update", definition=definition)
+    result = _edit(arguments["task_id"], arguments["expected_row_version"], fields, body,
+                   "task.update", definition=definition)
+    if "subtask_policy" in changes:
+        after = solar_state.parse_subtask_policy(fields["subtask_policy"])
+        changed = current_policy != after
+        result["subtask_policy_change"] = dict(
+            before=current_policy, after=after, changed=changed,
+            approval_withdrawn=current["status"] == "queued" and result["status"] == "draft",
+            next="Approve content and authorize the queued definition with task.authorize_run before execution."
+                 if result["status"] != "queued" else
+                 ("Content approval is retained; execution authorization is pending. Run task.authorize_run "
+                  + _authorize_hint(arguments["task_id"], result["row_version"]) + "."
+                  if solar_state.needs_run_authorization(current["frontmatter"]) else
+                  "Content approval and execution authorization are retained; queued for execution."))
+    return result
 
 
 def _do_task_schedule(arguments: dict) -> dict:
@@ -1027,6 +1096,37 @@ _ACCESS = _obj(dict(
     resources={"type": "array", "items": SLUG, "maxItems": 32, "uniqueItems": True,
                "description": "Resources held exclusively while it runs, e.g. a browser session."}),
     required=("mode",))
+_WRITING_SUBTASK_POLICY = {
+    **_obj(dict(
+        version={"type": "integer", "enum": [2]},
+        max_children={"type": "integer", "minimum": 1, "maximum": 5},
+        providers={"type": "array", "items": SLUG, "minItems": 1, "maxItems": 8, "uniqueItems": True},
+        templates={"type": "array", "minItems": 1, "maxItems": 5,
+                   "items": _obj(dict(key=SLUG, title=LINE(120),
+                                      instructions={"type": "string", "minLength": 1, "maxLength": 8000},
+                                      inputs={"type": "array", "maxItems": 0,
+                                              "items": {"type": "string", "pattern": r"[0-9a-f]{64}",
+                                                        "minLength": 64, "maxLength": 64}}),
+                                 required=("key", "title", "instructions"))},
+        object=LINE(500), scope=LINE(500), effect=LINE(500),
+        max_access=_obj(dict(version={"type": "integer", "enum": [1]},
+                             mode={"type": "string", "enum": ["write"]},
+                             scopes={"type": "array", "items": _SCOPE, "minItems": 1, "maxItems": 32,
+                                     "uniqueItems": True},
+                             resources={"type": "array", "items": SLUG, "maxItems": 32, "uniqueItems": True}),
+                        required=("version", "mode", "scopes"))),
+          required=("version", "max_children", "providers", "templates", "object", "scope", "effect", "max_access")),
+    "description": "Exact writing-child templates (v2), at most five. max_access must name exactly the physical "
+                   "workspace and be covered by the parent's write access_policy and resources. Parent object/scope/effect "
+                   "must match. Native macOS writer/provider limits apply. Cannot combine with ask/review/review_batch, "
+                   "state_home or a restricted/local executor. Provider configuration is inherited. A material edit "
+                   "withdraws approval; queue/approve content, then task.authorize_run before execution.",
+    "examples": [dict(version=2, max_children=1, providers=["claude"],
+                      object="local report", scope="Write the approved report", effect="Local report file",
+                      templates=[dict(key="report", title="Report", instructions="Write the approved local report.", inputs=[])],
+                      max_access=dict(version=1, mode="write", scopes=["/physical/workspace"], resources=[]))],
+}
+
 _REVIEW = _obj(dict(
     profile={"type": "string", "enum": ["text_only_review_v1", "repository_readonly_v1"]},
     model={**LINE(160), "description": "Optional. Omit it to use the model the client CLI has already chosen."},
@@ -1104,14 +1204,15 @@ OPERATIONS: dict[str, Operation] = {op.name: op for op in (
         "profile repository_readonly_v1.",
         _obj(dict(title=_TITLE, instructions=_INSTRUCTIONS, object=LINE(500), scope=LINE(500),
                   effect=LINE(500), priority=_PRIORITY, provider=SLUG, planet=SLUG, agent=SLUG,
-                  responsibility=SLUG, notify_when=_NOTIFY_WHEN, revises_task_id=TASK_ID, access_policy=_ACCESS, review=_REVIEW, review_batch=_REVIEW_BATCH, ask=_ASK, state_home=_STATE_HOME,
+                  responsibility=SLUG, notify_when=_NOTIFY_WHEN, revises_task_id=TASK_ID, access_policy=_ACCESS, subtask_policy=_WRITING_SUBTASK_POLICY, review=_REVIEW, review_batch=_REVIEW_BATCH, ask=_ASK, state_home=_STATE_HOME,
                   queue={"type": "boolean", "description": "Queue it right away, as task.approve would. For work "
                          "that should run now; a risky task still waits for task.authorize_run."}),
              required=("title", "instructions")),
         errors=("task_not_found", "revision_unsupported", "access_policy_invalid", "review_input_invalid",
-                "state_home_invalid"),
+                "state_home_invalid", "subtask_policy_invalid"),
         client_consent=True,
-        effects="Writes one draft row. " + _APPROVED_ONLY + " revises_task_id copies "
+        effects="Writing subtask_policy v2 is validated before storage; a writing parent requires task.authorize_run. "
+                "Writes one draft row. " + _APPROVED_ONLY + " revises_task_id copies "
                 "configuration, schedule and access declaration from that task and leaves it untouched. "
                 "access_policy declares what the task reads or writes; a task that declares nothing runs alone."),
     Operation(
@@ -1119,14 +1220,17 @@ OPERATIONS: dict[str, Operation] = {op.name: op for op in (
         _obj(dict(task_id=TASK_ID, expected_row_version=ROW_VERSION, title=_TITLE,
                   instructions=_INSTRUCTIONS, object=LINE(500), scope=LINE(500), effect=LINE(500),
                   priority=_PRIORITY, provider=SLUG, planet=SLUG, agent=SLUG,
-                  responsibility=SLUG, notify_when=_NOTIFY_WHEN, access_policy=_ACCESS, review=_REVIEW,
+                  responsibility=SLUG, notify_when=_NOTIFY_WHEN, access_policy=_ACCESS, subtask_policy=_WRITING_SUBTASK_POLICY, review=_REVIEW,
                   review_batch=_REVIEW_BATCH, ask=_ASK, state_home=_STATE_HOME_UPDATE),
              required=("task_id", "expected_row_version")),
         errors=("task_not_found", "task_changed", "task_active_immutable", "task_not_editable", "review_input_invalid",
-                "no_changes", "access_policy_invalid", "state_home_invalid"),
+                "no_changes", "access_policy_invalid", "state_home_invalid", "subtask_policy_invalid"),
         client_consent=True,
-        effects="Rewrites the draft. A planned task returns to draft. A queued task that is only "
-                "renamed keeps its place and its approval; any other change returns it to draft and "
+        effects="When subtask_policy is supplied, subtask_policy_change returns canonical before/after, changed and approval_withdrawn plus the next approval step. "
+                "subtask_policy v2 is material: changing it withdraws approval and run authorization; "
+                "it must remain covered by the parent's effective write access. Rewrites the draft. A planned task returns to draft. A queued task that is only "
+                "renamed keeps its place and its approval; equivalent policy representations also retain approval "
+                "if the rest of the edit preserves approved content. A material change returns it to draft and "
                 "withdraws the approval. Results, delivery and errors of earlier runs are kept. "
                 + _APPROVED_ONLY),
     Operation(

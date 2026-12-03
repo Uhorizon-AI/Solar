@@ -47,7 +47,7 @@ class AgyProvider(BaseProvider):
         # `--dangerously-skip-permissions`: it approved everything (measured: writes in $HOME,
         # network). SOLAR_ROUTER_AGY_CMD can still replace the whole command.
         settings = shlex.quote(json.dumps(native_sandbox_settings(), separators=(",", ":")))
-        return f"agy --sandbox --mode accept-edits --settings {settings} --add-dir {SOLAR_WORKSPACE}"
+        return f"agy --sandbox --mode accept-edits --settings {settings} --add-dir {shlex.quote(str(SOLAR_WORKSPACE))}"
 
     def get_cmd(self, prompt: str, state_home=None) -> list:
         """Build argv with the prompt bound to --print, never as a bare trailing arg.

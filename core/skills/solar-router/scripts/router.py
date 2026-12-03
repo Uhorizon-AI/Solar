@@ -1180,13 +1180,14 @@ def _maybe_migrate_workspace_env_agy() -> None:
     _ENV_AGY_MIGRATION_ATTEMPTED = True
 
 
-def _provider_priority() -> List[str]:
+def _provider_priority(*, migrate_legacy: bool = True) -> List[str]:
     """Return configured provider order. Never silently expands to all providers.
 
     Unknown tokens (including retired ``gemini``) raise with a clear error so
     misconfiguration cannot fall through to a different primary provider.
     """
-    _maybe_migrate_workspace_env_agy()
+    if migrate_legacy:
+        _maybe_migrate_workspace_env_agy()
     raw = (
         os.getenv("SOLAR_ROUTER_PROVIDER_PRIORITY")
         or os.getenv("SOLAR_AI_PROVIDER_PRIORITY")
@@ -1247,8 +1248,12 @@ def run_with_fallback(prompt: str, state_home: Optional[str] = None) -> tuple:
     raise RuntimeError(f"all providers failed. last error: {last_error}")
 
 
-def run_strict_provider(provider: str, prompt: str, state_home: Optional[str] = None) -> tuple:
-    output = PROVIDERS[provider].run(prompt, state_home=state_home) if state_home else PROVIDERS[provider].run(prompt)
+def run_strict_provider(provider: str, prompt: str, state_home: Optional[str] = None,
+                        *, literal_prompt: bool = False) -> tuple:
+    if literal_prompt:
+        output = PROVIDERS[provider].run(prompt, literal_prompt=True)
+    else:
+        output = PROVIDERS[provider].run(prompt, state_home=state_home) if state_home else PROVIDERS[provider].run(prompt)
     return output, provider
 
 
@@ -1311,8 +1316,84 @@ def _failed_after_audit(
     return _failed(request_id, error_code, error, provider_used)
 
 
+def _writing_route(payload):
+    """Run only the approved definition, without conversational inputs or side effects."""
+    identity = payload.get("execution")
+    request_id = str(payload.get("request_id") or "unknown")
+    router_id = str(uuid.uuid4())
+    t_start = time.monotonic()
+    provider = None
+    audit_log(router_id, "start", request_id=request_id, channel="async-task",
+              execution_profile="native_write_v1")
+
+    def fail(code, message):
+        audit_log(router_id, "end", status="failed", provider=provider, error_code=code,
+                  execution_profile="native_write_v1",
+                  duration_ms=int((time.monotonic() - t_start) * 1000))
+        return _failed(request_id, code, message, provider)
+
+    try:
+        if (not isinstance(identity, dict) or set(identity) != {"task_id", "token", "profile"}
+                or identity["profile"] != "native_write_v1"
+                or payload.get("channel") != "async-task" or payload.get("state_home")):
+            raise solar_state.StateError("subtask_authorization_required")
+        with solar_state.session() as store:
+            snapshot = store.writing_child_snapshot(identity["task_id"], identity["token"])
+        fields = snapshot["fields"]
+        provider = solar_state._writing_provider(fields["provider"])
+        requested = solar_state._writing_provider(payload.get("provider"))
+        if requested and requested != provider:
+            raise solar_state.StateError("subtask_authorization_required")
+        # No global prompt, JIT, caller text, history, continuity, decision parsing
+        # or conversation/summary writes. The approved definition is the prompt.
+        prompt = snapshot["definition"]
+        allowed = snapshot["writing_providers"]
+        candidates = [provider] if provider else [p for p in _provider_priority(migrate_legacy=False) if p in allowed]
+        if not candidates:
+            raise solar_state.StateError("subtask_authorization_required")
+        last_error = None
+        for candidate in candidates:
+            # Never grant a custom command the parent's derived authorization.
+            if any(os.getenv(key) for key in (f"SOLAR_ROUTER_{candidate.upper()}_CMD",
+                                              f"SOLAR_AI_{candidate.upper()}_CMD")):
+                if provider:
+                    raise solar_state.StateError("subtask_authorization_required")
+                last_error = RuntimeError(f"provider {candidate} has a command override")
+                continue
+            with solar_state.session() as store:
+                current = store.writing_child_snapshot(identity["task_id"], identity["token"])
+            if current != snapshot:
+                raise solar_state.StateError("subtask_authorization_required")
+            access = solar_state.parse_access_policy(fields["access_policy"])
+            if str(pathlib.Path(PROVIDERS[candidate].get_cwd()).resolve()) != access["scopes"][0]:
+                raise solar_state.StateError("subtask_authorization_required")
+            try:
+                output, used = run_strict_provider(candidate, prompt, literal_prompt=True)
+            except Exception as exc:
+                if provider:
+                    raise
+                last_error = exc
+                audit_log(router_id, "provider_attempt_failed", task_id=identity["task_id"],
+                          provider=candidate, execution_profile="native_write_v1")
+                continue
+            audit_log(router_id, "end", status="success", task_id=identity["task_id"],
+                      provider=used, execution_profile="native_write_v1", prompt_chars=len(prompt),
+                      duration_ms=int((time.monotonic() - t_start) * 1000))
+            return dict(status="success", request_id=request_id, provider_used=used,
+                        provider=used, reply_text=output, error=None, error_code=None)
+        raise RuntimeError(f"all approved providers failed. last error: {last_error}")
+    except solar_state.StateError as exc:
+        return fail("subtask_authorization_required", str(exc))
+    except UnsupportedProviderPriorityError as exc:
+        return fail("invalid_provider_priority", str(exc))
+    except Exception as exc:
+        return fail("provider_locked_failed" if provider else "provider_execution_failed", str(exc))
+
+
 def _restricted_route(payload, *, stream=False):
     """An internal ID/token-bound execution; no interactive context or decisions."""
+    if isinstance(payload.get("execution"), dict) and payload["execution"].get("profile") == "native_write_v1":
+        return _writing_route(payload)
     from execution_profiles import ProfileError, verify_envelope, verify_sources
     request_id = str(payload.get("request_id") or "unknown")
     identity = payload.get("execution")

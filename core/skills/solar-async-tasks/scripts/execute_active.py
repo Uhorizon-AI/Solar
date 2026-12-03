@@ -553,7 +553,7 @@ def extract_subtasks(reply_text: str) -> Optional[str]:
     return matches[-1].strip()
 
 
-def parse_subtasks(raw: str) -> Tuple[List[Dict[str, Any]], Optional[str]]:
+def parse_subtasks(raw: str, *, inherit_empty_provider: bool = False) -> Tuple[List[Dict[str, Any]], Optional[str]]:
     """Validate a declaration. Returns (children, rejection reason).
 
     All or nothing: a block that breaks any rule creates no children at all.
@@ -594,6 +594,8 @@ def parse_subtasks(raw: str) -> Tuple[List[Dict[str, Any]], Optional[str]]:
         if len(body) > SUBTASK_BODY_MAX:
             return [], f"child {position} body is over {SUBTASK_BODY_MAX} characters"
         provider = item.get("provider")
+        if inherit_empty_provider and isinstance(provider, str) and not provider.strip():
+            provider = None
         if provider is not None:
             if not isinstance(provider, str) or provider.strip().lower() not in SUBTASK_PROVIDERS:
                 return [], f"child {position} declares an unknown provider: {provider!r}"
@@ -889,7 +891,9 @@ def handle_declared_subtasks(
         print("  Ignoring a second <subtasks> block: this task already has children.", flush=True)
         return None
 
-    children, error = parse_subtasks(declared)
+    policy = read_frontmatter_key(task_file, "subtask_policy")
+    inherit_empty_provider = bool(policy and json.loads(policy).get("version") == 2)
+    children, error = parse_subtasks(declared, inherit_empty_provider=inherit_empty_provider)
     if error:
         mark_task_error(
             task_file, task_id, title, None, "subtasks_rejected", error, log_file
@@ -958,6 +962,7 @@ def main() -> int:
     _CANCEL_CHECK = lambda: _cancel_requested(task_id)
 
     _own_reservation(task_id)
+    os.environ["SOLAR_TASK_ID"] = task_id
 
     def record_pid(pid):
         global _PROVIDER_PID
@@ -999,10 +1004,16 @@ def main() -> int:
     execution_profile = snapshot["fields"]["execution_profile"] if snapshot else None
     restricted = bool(execution_profile)
     execution = None
-    if read_frontmatter_key(task_file, "parent_task_id") and not restricted:
-        mark_task_error(task_file, task_id, title, None, "subtask_authorization_required",
-                        "Legacy child has no derived review authorization.", log_file)
-        return 1
+    writing_child = bool(read_frontmatter_key(task_file, "parent_task_id") and not restricted)
+    if writing_child:
+        try:
+            with solar_state.session() as store:
+                store.writing_child_snapshot(task_id, _token())
+        except solar_state.StateError:
+            mark_task_error(task_file, task_id, title, None, "subtask_authorization_required",
+                            "Child has no valid derived writing authorization.", log_file)
+            return 1
+        execution = dict(task_id=task_id, token=_token(), profile="native_write_v1")
     if restricted:
         from execution_profiles import verify_envelope, verify_sources, ProfileError
         try:
@@ -1145,8 +1156,13 @@ def main() -> int:
             policy = json.loads(read_frontmatter_key(task_file, "subtask_policy"))
             declarations = [dict(title=t["title"], body=t["instructions"])
                             for t in policy["templates"]]
-            extra_instructions = ("\nApproved reviewer declarations (emit this complete JSON list inside <subtasks> tags "
-                                  "when requesting these reviews; do not alter their definitions):\n" + json.dumps(declarations))
+            if policy.get("version") == 2:
+                extra_instructions = ("\nApproved writing declarations (select only the necessary items and emit a nonempty "
+                                      "JSON list inside <subtasks> tags; do not alter their definitions. Provider selection "
+                                      "is inherited from this parent; do not set or override it):\n" + json.dumps(declarations))
+            else:
+                extra_instructions = ("\nApproved reviewer declarations (emit this complete JSON list inside <subtasks> tags "
+                                      "when requesting these reviews; do not alter their definitions):\n" + json.dumps(declarations))
         with solar_state.session() as store:
             prompt_context = store.task_prompt_context(task_id, token=_token())
         prompt = build_prompt(task_id, title, prompt_context["instructions"],
@@ -1218,7 +1234,9 @@ def main() -> int:
               usage=response.get("usage") if restricted else None)
     record_result_path(task_file, log_file)
 
-    if restricted:
+    if restricted or writing_child:
+        # Writing children, like readers, return only to the parent. Subtask
+        # declarations in their output are inert and no delivery is recorded.
         # Only a question that asks for one (`notify_when` lists `delivery`) keeps a delivery: the block of this
         # reply is recorded like any task's, so the notice can send it. Any other restricted run (a question that
         # no longer asks, or a task converted into a review) must not leave an earlier run's delivery to be resent.

@@ -1713,8 +1713,8 @@ def parse_subtask_policy(raw: Any) -> Optional[dict]:
         return None
     data = _load_json_object(raw, "subtask_policy")
     _closed(data, _SUBTASK_KEYS, "subtask_policy")
-    if data.get("version") != 1 or not _is_int(data.get("version")):
-        raise FormatError("subtask_policy.version must be 1")
+    if data.get("version") not in (1, 2) or not _is_int(data.get("version")):
+        raise FormatError("subtask_policy.version must be 1 or 2")
     count = data.get("max_children")
     if not _is_int(count) or not 1 <= count <= SUBTASK_MAX_CHILDREN:
         raise FormatError(f"subtask_policy.max_children must be 1 to {SUBTASK_MAX_CHILDREN}")
@@ -1750,7 +1750,11 @@ def parse_subtask_policy(raw: Any) -> Optional[dict]:
     access = parse_access_policy(data.get("max_access"))
     if access is None:
         raise FormatError("subtask_policy.max_access is required")
-    return dict(version=1, max_children=count, providers=providers,
+    if data["version"] == 2 and (access["mode"] != "write" or any(t["inputs"] for t in cleaned)):
+        raise FormatError("subtask_policy v2 requires write access and templates without review inputs")
+    if data["version"] == 2:
+        providers = sorted({name.lower() for name in providers})
+    return dict(version=data["version"], max_children=count, providers=providers,
                 templates=sorted(cleaned, key=lambda t: t["key"]), max_access=access, **scope)
 
 
@@ -2196,6 +2200,77 @@ def _group_members(pgid: int) -> Optional[list[int]]:
     return members
 
 
+# Existing native workspace writers measured on macOS, not reader profiles.
+# Evidence: docs/tasks/2026-11-05-native-client-sandbox-133.md and
+# docs/tasks/2026-11-05-antigravity-native-sandbox-136.md.
+NATIVE_WRITING_PROVIDERS = frozenset({"claude", "codex", "agent", "agy"})
+
+
+def _writing_provider(value) -> Optional[str]:
+    if value is not None and not isinstance(value, str):
+        raise StateError("subtask_authorization_required")
+    return (value or "").strip().lower() or None
+
+
+def writing_child_provider(parent_provider, declared_provider, allowed: list[str]) -> Optional[str]:
+    """Keep a pinned parent pinned; otherwise an omitted provider stays automatic."""
+    parent = _writing_provider(parent_provider)
+    declared = _writing_provider(declared_provider)
+    if declared and declared != parent:
+        raise StateError("subtask_authorization_required")
+    if parent and parent not in allowed:
+        raise StateError("subtask_authorization_required")
+    return parent
+
+
+def writing_subtask_policy(fields: dict) -> dict:
+    """The native writing route: inherited provider selection, whole workspace, macOS.
+
+    This is inheritance of the existing client's permissions, not a new sandbox.
+    Narrower scopes and external state-home grants have no verified writer adapter.
+    """
+    import sys
+    policy = parse_subtask_policy(fields.get("subtask_policy"))
+    parent_access = parse_access_policy(fields.get("access_policy"))
+    workspace = os.environ.get("SOLAR_WORKSPACE", "")
+    if (not policy or policy["version"] != 2 or not parent_access
+            or parent_access["mode"] != "write" or not workspace
+            or not Path(workspace).is_absolute() or not Path(workspace).is_dir()
+            or sys.platform != "darwin"
+            or not set(policy["providers"]).issubset(NATIVE_WRITING_PROVIDERS)
+            or (_writing_provider(fields.get("provider")) is not None
+                and _writing_provider(fields.get("provider")) not in policy["providers"])
+            or fields.get("execution_profile") or fields.get("state_home")
+            or fields.get("executor") or fields.get("local_command")
+            or any(fields.get(k) != policy[k] for k in ("object", "scope", "effect"))):
+        raise StateError("subtask_authorization_required")
+    # The native command starts in the workspace. A smaller declaration would lie
+    # about the client's work zone; additional parent grants are not inherited.
+    zone = str(Path(workspace).resolve())
+    access = policy["max_access"]
+    if (access["scopes"] != [zone]
+            or not any(str(Path(p).resolve()) == zone for p in parent_access["scopes"])
+            or not set(access["resources"]).issubset(parent_access["resources"])):
+        raise StateError("subtask_authorization_required")
+    return policy
+
+
+def _writing_child_matches(parent_fields, child, key) -> bool:
+    policy = writing_subtask_policy(parent_fields)
+    pairs = json.loads(child["frontmatter"])
+    templates = [t for t in policy["templates"] if t["key"] == key]
+    return (len(templates) == 1
+            and _writing_provider(_field(pairs, "provider")) == writing_child_provider(
+                parent_fields.get("provider"), _field(pairs, "provider"), policy["providers"])
+            and parse_access_policy(_field(pairs, "access_policy")) == policy["max_access"]
+            and all(_field(pairs, k) == policy[k] for k in ("object", "scope", "effect"))
+            and not any(_field(pairs, k) for k in ("execution_profile", "state_home", "subtask_policy",
+                                                  "executor", "local_command", "review_input_manifest",
+                                                  "review_input_digest"))
+            and current_definition(child["body"], _field(pairs, "title"),
+                                   _field(pairs, "approved_definition")) == templates[0]["instructions"])
+
+
 def _provenance_problem(conn, task_id: str) -> Optional[str]:
     """Derived claims require provenance and the unchanged, still-approved parent."""
     row = conn.execute("SELECT * FROM task_authorizations WHERE task_id = ?",
@@ -2215,6 +2290,16 @@ def _provenance_problem(conn, task_id: str) -> Optional[str]:
         return "parent_revoked"
     try:
         policy = parse_subtask_policy(_field(pairs, "subtask_policy"))
+        if policy and policy["version"] == 2:
+            child = conn.execute("SELECT * FROM tasks WHERE id = ?", (task_id,)).fetchone()
+            child_pairs = json.loads(child["frontmatter"])
+            parent_fields = {key: _field(pairs, key) for key in MATERIAL_KEYS}
+            if (needs_run_authorization(pairs) or _manifest_digest(policy) != row["manifest_digest"]
+                    or _field(child_pairs, "parent_task_id") != row["parent_id"]
+                    or _field(child_pairs, "subtask_key") != row["child_key"]
+                    or not _writing_child_matches(parent_fields, child, row["child_key"])):
+                return "subtask_authorization_required"
+            return None
         catalog = json.loads(_field(pairs, "review_input_manifest") or "null")
         if (not policy or not isinstance(catalog, dict)
                 or _manifest_digest(catalog) != row["manifest_digest"]
@@ -3995,6 +4080,8 @@ class Session:
                     raise StateError("subtask_authorization_required")
                 if any(fields[key] != policy[key] for key in ("object", "scope", "effect")):
                     raise StateError("subtask_authorization_required")
+                if policy["version"] == 2:
+                    return self._materialize_writing_children(conn, parent_id, snapshot, declarations)
                 if policy["max_access"]["mode"] != "read":
                     raise StateError("subtask_authorization_required")
                 catalog = json.loads(fields["review_input_manifest"] or "null")
@@ -4093,6 +4180,94 @@ class Session:
             raise
         except (StateError, ValueError, KeyError, TypeError):
             raise StateError("subtask_authorization_required") from None
+
+    def _materialize_writing_children(self, conn, parent_id, snapshot, declarations):
+        fields = snapshot["fields"]
+        policy = writing_subtask_policy(fields)
+        parent = conn.execute("SELECT * FROM tasks WHERE id = ?", (parent_id,)).fetchone()
+        parent_pairs = json.loads(parent["frontmatter"])
+        if (_field(parent_pairs, "parent_task_id") or needs_run_authorization(parent_pairs)
+                or conn.execute("SELECT 1 FROM task_links WHERE child_id = ?", (parent_id,)).fetchone()):
+            raise StateError("subtask_authorization_required")
+        templates = {t["key"]: t for t in policy["templates"]}
+        selected = {}
+        for declaration in declarations:
+            if not isinstance(declaration, dict) or set(declaration) - {"title", "body", "provider"}:
+                raise StateError("subtask_authorization_required")
+            matches = [t for t in templates.values() if t["title"] == declaration.get("title")
+                       and t["instructions"] == declaration.get("body")]
+            if len(matches) != 1:
+                raise StateError("subtask_authorization_required")
+            writing_child_provider(fields.get("provider"), declaration.get("provider"), policy["providers"])
+            template = matches[0]
+            if template["key"] in selected:
+                raise StateError("subtask_authorization_required")
+            selected[template["key"]] = template
+        existing = {r["child_key"]: r for r in conn.execute(
+            "SELECT * FROM task_authorizations WHERE parent_id = ?", (parent_id,))}
+        if len(set(existing) | set(selected)) > policy["max_children"]:
+            raise StateError("subtask_authorization_required")
+        # One immutable plan per execution: retries cannot replace/add/drop items.
+        saved = conn.execute("SELECT plan FROM subtask_plans WHERE parent_id = ?", (parent_id,)).fetchone()
+        if saved and json.loads(saved[0]) != declarations:
+            raise StateError("subtask_authorization_required")
+        manifest_digest = _manifest_digest(policy)
+        result = []
+        for key, template in selected.items():
+            if key in existing:
+                old = existing[key]
+                child = conn.execute("SELECT * FROM tasks WHERE id = ?", (old["task_id"],)).fetchone()
+                if (old["parent_digest"] != snapshot["digest"] or old["manifest_digest"] != manifest_digest
+                        or approval_state(json.loads(child["frontmatter"]), child["body"])
+                        or not _writing_child_matches(fields, child, key)):
+                    raise StateError("subtask_authorization_required")
+                result.append(dict(key=key, id=old["task_id"]))
+                continue
+            child_id = str(uuid.uuid4())
+            provider = writing_child_provider(fields.get("provider"), None, policy["providers"])
+            values = dict(title=template["title"], created=_now(),
+                          parent_task_id=parent_id, subtask_key=key, priority=fields["priority"] or "normal",
+                          recurring="false", scheduled_time="now",
+                          access_policy=_canonical_json(policy["max_access"]),
+                          **{k: policy[k] for k in ("object", "scope", "effect")})
+            if provider:
+                values["provider"] = provider
+            pairs = [[name, " " + json.dumps(value)] for name, value in values.items()]
+            body = template["instructions"]
+            for name, value in _approval_fields(conn, child_id, pairs, body, 1).items():
+                _set_pair(pairs, name, " " + value)
+            # This exact child runs on the parent's execution consent, with its own
+            # digest. It does not get a standing permission for future definitions.
+            _set_pair(pairs, "approved_consent", ' "client"')
+            _set_pair(pairs, "run_authorized_digest", " " + json.dumps(_field(pairs, "approved_digest")))
+            _write_task(conn, child_id, "queued", pairs, body, insert=True)
+            conn.execute("INSERT INTO task_events (task_id, ts, from_status, to_status, actor) "
+                         "VALUES (?, ?, NULL, 'queued', 'derived-authorization')", (child_id, _now()))
+            conn.execute("INSERT INTO task_links (parent_id, child_id, subtask_key) VALUES (?, ?, ?)",
+                         (parent_id, child_id, key))
+            _record_authorization(conn, child_id, parent_id, key, snapshot["digest"], manifest_digest)
+            result.append(dict(key=key, id=child_id))
+        pairs = json.loads(parent["frontmatter"])
+        _set_pair(pairs, "subtask_ids", " " + json.dumps(",".join(r["key"] + "=" + r["id"] for r in result)))
+        _write_task(conn, parent_id, "active", pairs, parent["body"], insert=False)
+        conn.execute("INSERT OR REPLACE INTO subtask_plans (parent_id, plan) VALUES (?, ?)",
+                     (parent_id, json.dumps(declarations)))
+        _audit(conn, "subtasks_materialized", task_id=parent_id, children=result,
+               parent_digest=snapshot["digest"], manifest_digest=manifest_digest)
+        return result
+
+    def writing_child_snapshot(self, task_id: str, token: str) -> dict:
+        """Revalidate derived write provenance at the executor/router launch boundary."""
+        with _transaction(self.conn) as conn:
+            snapshot = _execution_snapshot(conn, task_id, token)
+            auth = conn.execute("SELECT * FROM task_authorizations WHERE task_id = ?", (task_id,)).fetchone()
+            parent = conn.execute("SELECT * FROM tasks WHERE id = ?", (auth["parent_id"],)).fetchone() if auth else None
+            child = conn.execute("SELECT frontmatter FROM tasks WHERE id = ?", (task_id,)).fetchone()
+            if not parent or needs_run_authorization(json.loads(child["frontmatter"])):
+                raise StateError("subtask_authorization_required")
+            policy = writing_subtask_policy({k: _field(json.loads(parent["frontmatter"]), k) for k in MATERIAL_KEYS})
+            snapshot["writing_providers"] = policy["providers"]
+            return snapshot
 
     def legacy_children(self) -> list[dict]:
         """Subtasks created before derived authorizations existed: every task that names a

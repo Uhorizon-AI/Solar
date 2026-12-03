@@ -65,6 +65,7 @@ run_one_task() {
 
     # Every call below (executor, complete, await) proves ownership with this token.
     export SOLAR_TASK_TOKEN="$token"
+    export SOLAR_TASK_ID="$task_id"
 
     title="$(task_field "$task_id" "title")"
     echo "▶ Executing task: [$task_id] $title" >&2

@@ -38,6 +38,7 @@ _INVISIBLE = re.compile("[\x00-\x08\x0b-\x1f\x7f-\x9f\u200b-\u200f\u202a-\u202e\
 
 COPY = {
     "en": dict(
+        child_policy="Writing child policy (exact approved templates)",
         approve_title="Approve this action",
         footer="Single use, valid {seconds} seconds. If it fails or is uncertain, a new approval is needed.",
         review_unreadable="Review metadata could not be verified.",
@@ -105,6 +106,7 @@ COPY = {
         seconds="{n} seconds",
     ),
     "es": dict(
+        child_policy="Política de hijas con escritura (plantillas exactas aprobadas)",
         approve_title="Aprobar esta acción",
         footer="Un solo uso, válida {seconds} segundos. Si falla o es incierta, hace falta una nueva aprobación.",
         review_unreadable="No se pudieron verificar los datos de revisión.",
@@ -422,6 +424,18 @@ def _state_home_text(copy: dict, skill, planet) -> str:
                                            planet=_line(str(planet or "?"), _VALUE))
 
 
+def _writing_policy_text(raw):
+    """Show every bounded policy field, including full instructions; never excerpt consent."""
+    import solar_state
+    try:
+        policy = solar_state.parse_subtask_policy(raw)
+    except solar_state.FormatError:
+        return _verbatim(str(raw))  # Keep corrupt policy visible; authorization validation still refuses it.
+    if not isinstance(policy, dict) or policy.get("version") != 2:
+        return None
+    return _verbatim(json.dumps(policy, ensure_ascii=False, indent=2, sort_keys=True))
+
+
 def _create(copy, args):
     rows = [(copy["task"], _line(args["title"], _VALUE))]
     notes = []
@@ -438,6 +452,9 @@ def _create(copy, args):
     if "access_policy" in args:
         rows.append((copy["access"], _access_text(copy, dict(args["access_policy"], version=1))))
     inherited = (facts or {}).get("values") or {}
+    policy = _writing_policy_text(args.get("subtask_policy", inherited.get("subtask_policy")))
+    if policy:
+        rows.append((copy["child_policy"], policy))
     home = args.get("state_home", inherited.get("state_home"))
     if home:
         rows.append((copy["state_home"], _state_home_text(copy, home, args.get("planet", inherited.get("planet")))))
@@ -562,6 +579,12 @@ def _update(copy, args):
         if new_access != _access_text(copy, facts["values"].get("access_policy")):
             material = True
             lines.append(f"{copy['access']}: {_access_text(copy, facts['values'].get('access_policy'))} → {new_access}")
+    if "subtask_policy" in args:
+        before = _writing_policy_text(facts["values"].get("subtask_policy"))
+        after = _writing_policy_text(args["subtask_policy"])
+        if before != after:
+            material = True
+            lines.append(f"{copy['child_policy']}:\n{before or copy['none']}\n→\n{after or copy['none']}")
     old_home, old_planet = facts["values"].get("state_home") or "", facts["values"].get("planet") or ""
     new_home, new_planet = args.get("state_home", old_home), args.get("planet", old_planet)
     if (old_home, old_planet if old_home else "") != (new_home, new_planet if new_home else ""):
@@ -664,6 +687,9 @@ def _context_rows(copy: dict, facts: dict) -> list:
             if values.get(key):
                 rows.append((copy[key], _line(str(values[key]), _VALUE)))
     rows.append((copy["access"], _access_text(copy, values.get("access_policy"))))
+    policy = _writing_policy_text(values.get("subtask_policy"))
+    if policy:
+        rows.append((copy["child_policy"], policy))
     if values.get("state_home"):
         rows.append((copy["state_home"], _state_home_text(copy, values["state_home"], values.get("planet"))))
     try:

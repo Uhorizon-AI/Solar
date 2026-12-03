@@ -6,6 +6,15 @@ The format is based on Keep a Changelog.
 
 ## [Unreleased]
 
+### Added
+- tasks: approved v2 writing-subtask batches inherit bounded parent authority, select exact templates at runtime and retain atomic materialization, revocation, sequential admission and parent synthesis. Measured native clients on macOS use the whole physical workspace; narrower scopes, other platforms and unverified writers are refused.
+
+### Fixed
+- mcp: `task.create` and `task.update` expose and validate writing `subtask_policy` v2 against the effective parent. The operator surface preserves material-change approval withdrawal and explicit run authorization, documents complete examples, and covers the parent/child/synthesis lifecycle through MCP instead of injecting policies directly into state.
+- Native approval displays complete writing-child policies; policy-only edits identify approval withdrawal, and MCP rejects templates that cannot preserve their exact executable definition.
+- tasks: writing children inherit the parent's explicit provider or automatic runtime-priority mode, including omitted/null declarations, instead of hardcoding Claude. Their dedicated router path executes only approved instructions and never reads or writes Solar chat context, summaries or continuity. Native clients retain their own workspace instruction discovery.
+- tasks: provider-side `create.sh` and legacy child creation fail explicitly with `<subtasks>` guidance before opening runtime state; both executor entry points export `SOLAR_TASK_ID` alongside the execution token.
+
 ## [0.65.1] - 2026-11-30
 
 ### Changed
