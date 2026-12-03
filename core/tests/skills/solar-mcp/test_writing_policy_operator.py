@@ -99,6 +99,10 @@ def test_material_policy_edit_withdraws_approval_and_needs_new_run_authorization
     changed = run('task.update', dict(task_id=made['id'], expected_row_version=original['row_version'],
                                       subtask_policy=policy))
     assert changed['status'] == 'draft' and changed['needs_approval']
+    assert changed['subtask_policy_change']['before'] == writer_args['subtask_policy']
+    assert changed['subtask_policy_change']['after'] == policy
+    assert changed['subtask_policy_change']['changed'] and changed['subtask_policy_change']['approval_withdrawn']
+    assert 'task.authorize_run' in changed['subtask_policy_change']['next']
     fields = dict(stored(made['id'])['frontmatter'])
     assert not any(solar_state.value_of(fields.get(k)) for k in ('approved_digest', 'run_authorized_digest', 'approved_consent'))
     queued = run('task.approve', dict(task_id=made['id'], expected_row_version=changed['row_version']))
@@ -334,10 +338,11 @@ def test_native_authorization_and_policy_change_cross_jsonrpc(writer_args, solar
                 message = json.loads(self.process.stdout.readline())
                 if message.get('method') != 'elicitation/create': return message
                 self.forms.append(message['params'])
-                self.process.stdin.write(json.dumps(dict(jsonrpc='2.0', id=message['id'], result={'action': 'decline'})) + '\n')
+                self.process.stdin.write(json.dumps(dict(jsonrpc='2.0', id=message['id'], result={'action': 'accept', 'content': {'approve': True}} if self.accept else {'action': 'decline'})) + '\n')
                 self.process.stdin.flush()
         def __init__(self, **kwargs):
             self.forms = []
+            self.accept = False
             super().__init__(**kwargs)
     policy = writer_args['subtask_policy']
     policy['templates'][0]['instructions'] = 'Write first line.\n' + 'a' * 600 + '\nComplete marker.'
@@ -348,7 +353,7 @@ def test_native_authorization_and_policy_change_cross_jsonrpc(writer_args, solar
         assert len(client.forms) == 1 and 'result' not in denied
         shown = client.forms[0]['message']
         assert 'max_children' in shown and 'max_access' in shown and 'claude' in shown
-        assert json.dumps(policy['templates'][0]['instructions'])[1:-1] in shown
+        assert json.dumps(policy, ensure_ascii=False, indent=2, sort_keys=True) in shown
         equivalent = copy.deepcopy(policy)
         equivalent['templates'][0].pop('inputs')
         equivalent['max_access'].pop('resources')
@@ -356,6 +361,15 @@ def test_native_authorization_and_policy_change_cross_jsonrpc(writer_args, solar
         assert same['status'] == 'queued'
         assert same['subtask_policy_change']['before'] == same['subtask_policy_change']['after']
         assert not same['subtask_policy_change']['changed'] and not same['subtask_policy_change']['approval_withdrawn']
+        assert 'task.authorize_run' in same['subtask_policy_change']['next']
+        assert str(same['row_version']) in same['subtask_policy_change']['next']
+        client.accept = True
+        authorized = payload(client.call_tool('solar_execute', dict(operation='task.authorize_run', arguments=dict(args, expected_row_version=same['row_version']))))['result']
+        assert authorized['authorized']
+        same = payload(client.call_tool('solar_execute', dict(operation='task.update', arguments=dict(args, expected_row_version=authorized['row_version'], subtask_policy=equivalent))))['result']
+        assert same['status'] == 'queued' and not same['subtask_policy_change']['approval_withdrawn']
+        assert not solar_state.needs_run_authorization(stored(made['id'])['frontmatter'])
+        assert 'execution authorization are retained' in same['subtask_policy_change']['next']
         changed = copy.deepcopy(policy)
         changed['templates'][0]['instructions'] += ' New approved work.'
         update = dict(args, expected_row_version=same['row_version'], subtask_policy=changed)
@@ -365,4 +379,24 @@ def test_native_authorization_and_policy_change_cross_jsonrpc(writer_args, solar
         assert result['subtask_policy_change']['after'] == changed
         assert result['subtask_policy_change']['changed'] and result['subtask_policy_change']['approval_withdrawn']
         assert 'task.authorize_run' in result['subtask_policy_change']['next']
-        assert len(client.forms) == 1  # update uses client permission, no native form
+        assert len(client.forms) == 2  # only authorize_run requests forms; update uses client permission
+
+
+@pytest.mark.parametrize('authorize', [False, True])
+def test_equivalent_policy_retains_content_and_distinguishes_run_authorization(writer_args, authorize):
+    made = run('task.create', dict(writer_args, queue=True))
+    if authorize:
+        run('task.authorize_run', dict(task_id=made['id'], expected_row_version=made['row_version']))
+    before = stored(made['id'])
+    equivalent = copy.deepcopy(writer_args['subtask_policy'])
+    equivalent['max_access'].pop('resources')
+    equivalent['templates'][0].pop('inputs')
+    result = run('task.update', dict(task_id=made['id'], expected_row_version=before['row_version'], subtask_policy=equivalent))
+    change = result['subtask_policy_change']
+    assert result['status'] == 'queued' and not change['changed'] and not change['approval_withdrawn']
+    assert change['before'] == change['after'] == writer_args['subtask_policy']
+    assert solar_state.needs_run_authorization(stored(made['id'])['frontmatter']) == (not authorize)
+    if authorize:
+        assert 'execution authorization are retained' in change['next']
+    else:
+        assert 'task.authorize_run' in change['next'] and str(result['row_version']) in change['next']

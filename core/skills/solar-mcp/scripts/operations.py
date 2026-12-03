@@ -650,7 +650,11 @@ def _do_task_update(arguments: dict) -> dict:
             before=current_policy, after=after, changed=changed,
             approval_withdrawn=current["status"] == "queued" and result["status"] == "draft",
             next="Approve content and authorize the queued definition with task.authorize_run before execution."
-                 if result["status"] != "queued" else "Equivalent policy; existing approval is retained.")
+                 if result["status"] != "queued" else
+                 ("Content approval is retained; execution authorization is pending. Run task.authorize_run "
+                  + _authorize_hint(arguments["task_id"], result["row_version"]) + "."
+                  if solar_state.needs_run_authorization(current["frontmatter"]) else
+                  "Content approval and execution authorization are retained; queued for execution."))
     return result
 
 
@@ -1222,10 +1226,11 @@ OPERATIONS: dict[str, Operation] = {op.name: op for op in (
         errors=("task_not_found", "task_changed", "task_active_immutable", "task_not_editable", "review_input_invalid",
                 "no_changes", "access_policy_invalid", "state_home_invalid", "subtask_policy_invalid"),
         client_consent=True,
-        effects="subtask_policy_change returns canonical before/after, changed and approval_withdrawn plus the next approval step. "
+        effects="When subtask_policy is supplied, subtask_policy_change returns canonical before/after, changed and approval_withdrawn plus the next approval step. "
                 "subtask_policy v2 is material: changing it withdraws approval and run authorization; "
                 "it must remain covered by the parent's effective write access. Rewrites the draft. A planned task returns to draft. A queued task that is only "
-                "renamed keeps its place and its approval; any other change returns it to draft and "
+                "renamed keeps its place and its approval; equivalent policy representations also retain approval "
+                "if the rest of the edit preserves approved content. A material change returns it to draft and "
                 "withdraws the approval. Results, delivery and errors of earlier runs are kept. "
                 + _APPROVED_ONLY),
     Operation(
