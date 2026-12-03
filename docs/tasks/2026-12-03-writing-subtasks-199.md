@@ -94,4 +94,4 @@ solar client sync
 
 ## Completion evidence
 
-109 focused authorization, worker, router and subtask regression tests passed on macOS, using isolated runtime state and provider doubles. All three modified skills passed package validation; shell syntax and `git diff --check` passed. Published CI remains the full-suite gate. The development checkout is not the installed runtime.
+110 focused authorization, worker, router and subtask regression tests passed on macOS, using isolated runtime state and provider doubles. All three modified skills passed package validation; shell syntax and `git diff --check` passed. Published CI remains the full-suite gate. The development checkout is not the installed runtime.

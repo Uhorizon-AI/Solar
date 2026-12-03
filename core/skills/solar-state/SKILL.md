@@ -214,11 +214,15 @@ demand through a read session and never writes. It returns `id`, `context`,
 Recorded evidence does not verify an effect or authorize a retry. Scheduling uses
 the registered `task.schedule` operation; this projection never writes or queues.
 
-## Derived review authorization
+## Derived child authorization
 
 `Session.materialize_children(parent_id, declarations, token=...)` is the only
-worker path to enqueue derived reviews. It validates approved templates and
-immutable inputs and commits children, snapshots, links and provenance together.
+worker path to enqueue derived children. Version 1 validates approved review
+templates and immutable inputs; version 2 validates writing templates and bounded
+parent authority. Children, snapshots, links and provenance commit together.
+The first native writing route is Claude on macOS with the whole physical
+workspace; narrower scopes and other clients/platforms are refused. See the
+[writing-subtask contract](../solar-async-tasks/references/task-with-subtasks.md).
 `Session.execution_snapshot` validates the current ID/token and approval;
 `task_reprepare` releases that exact claim after invalid inputs. `synthesis_begin`
 records one synthesis attempt after terminal children. See the

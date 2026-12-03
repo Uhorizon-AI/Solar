@@ -55,3 +55,20 @@ def test_writer_refuses_before_native_launch(child, monkeypatch, bad):
     monkeypatch.setattr(router, '_route', lambda _: pytest.fail('must not launch native writer'))
     result = router._writing_route(child)
     assert result['status'] == 'failed' and result['error_code'] == 'subtask_authorization_required'
+
+
+def test_public_route_dispatches_writer_with_exact_approved_instructions(child, monkeypatch):
+    seen = []
+    def run(provider, prompt, *args):
+        seen.append((provider, prompt, args))
+        return 'Report updated.', provider
+    monkeypatch.setattr(router, 'run_strict_provider', run)
+    child['session_id'] = 'writing-child'
+    child['user_id'] = 'solar-async-tasks'
+    child['text'] = 'UNAPPROVED_INSTRUCTION_SENTINEL'
+    result = router.route(json.dumps(child))
+    assert result['status'] == 'success', result
+    assert len(seen) == 1 and seen[0][0] == 'claude'
+    assert 'Update product report.' in seen[0][1]
+    assert 'UNAPPROVED_INSTRUCTION_SENTINEL' not in seen[0][1]
+    assert seen[0][2] == ()
