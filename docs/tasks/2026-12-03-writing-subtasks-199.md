@@ -128,7 +128,7 @@ Writing regression tests, provider argv boundary tests and skill package validat
 
 ## Native consent and executable templates
 
-Native create, approve, authorize-run and requeue summaries show the full v2 policy, including every exact child instruction, provider ceiling and write ceiling. Policy-only edits display both versions and identify approval withdrawal. Templates whose instructions would be normalized by `definition_text` (for example a redundant same-title Markdown heading) are rejected before create/update stores anything. English/Spanish confirmation regressions distinguish child-only edits beyond the ordinary instruction excerpt.
+The native `task.authorize_run` form shows the full canonical v2 policy, including every exact child instruction, provider ceiling and write ceiling. Create, approve, update and requeue use the client tool permission, without an extra form. The actual `task.update` result includes canonical `subtask_policy_change` before/after, whether the policy changed, whether queued approval was withdrawn, and the next approval step. Equivalent policy representations retain approval. Templates whose instructions would be normalized by `definition_text` (for example a redundant same-title Markdown heading) are rejected before create/update stores anything. English/Spanish confirmation regressions distinguish child-only edits beyond the ordinary instruction excerpt.
 
 ## Real MCP validation, 2026-12-03
 

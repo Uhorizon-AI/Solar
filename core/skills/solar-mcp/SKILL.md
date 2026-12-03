@@ -93,7 +93,7 @@ keep their form. Do not claim to verify conversational authority from caller-sup
 `task.create` and `task.update` accept a material `subtask_policy` v2 object.
 The operator validates the effective parent access, native writer/provider limits
 and exact templates before storing. Queueing never bypasses `task.authorize_run`;
-a material edit withdraws both approvals. Read the operation contracts for full
+a material edit withdraws both approvals. The `task.update` result includes canonical `subtask_policy_change` before/after and approval effect; equivalent representations retain approval. Read the operation contracts for full
 examples and [the lifecycle](../solar-async-tasks/references/task-with-subtasks.md).
 
 ## Resources (open)

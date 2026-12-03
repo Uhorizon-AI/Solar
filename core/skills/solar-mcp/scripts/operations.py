@@ -427,11 +427,11 @@ def _writing_policy_fields(merged: dict, arguments: dict) -> dict:
             raise solar_state.FormatError("writing templates must have unambiguous exact title/instruction pairs")
         for template in policy["templates"]:
             if (len(template["title"]) > 120 or "\n" in template["title"] or "\r" in template["title"]
-                    or len(template["instructions"]) > 8000
+                    or len(template["instructions"]) > 8000 or "\x00" in template["instructions"]
                     or template["title"] != template["title"].strip()
                     or template["instructions"] != template["instructions"].strip()
                     or solar_state.definition_text(template["instructions"], template["title"]) != template["instructions"]):
-                raise solar_state.FormatError("writing templates must fit the subtask parser and preserve their exact executable definition (no surrounding whitespace or redundant title heading)")
+                raise solar_state.FormatError(f"writing template {template['key']} must preserve its exact executable definition (no NUL, surrounding whitespace or redundant title heading)")
         text = solar_state.canonical_policy_text("subtask_policy", policy)
         effective = {key: solar_state.value_of(str(value)) for key, value in merged.items()}
         effective["subtask_policy"] = text
@@ -641,8 +641,17 @@ def _do_task_update(arguments: dict) -> dict:
         heading = f"\n# {old_title}\n"
         if current["body"].startswith(heading):
             body = f"\n# {title}\n" + current["body"][len(heading):]
-    return _edit(arguments["task_id"], arguments["expected_row_version"], fields, body,
-                 "task.update", definition=definition)
+    result = _edit(arguments["task_id"], arguments["expected_row_version"], fields, body,
+                   "task.update", definition=definition)
+    if "subtask_policy" in changes:
+        after = solar_state.parse_subtask_policy(fields["subtask_policy"])
+        changed = current_policy != after
+        result["subtask_policy_change"] = dict(
+            before=current_policy, after=after, changed=changed,
+            approval_withdrawn=current["status"] == "queued" and result["status"] == "draft",
+            next="Approve content and authorize the queued definition with task.authorize_run before execution."
+                 if result["status"] != "queued" else "Equivalent policy; existing approval is retained.")
+    return result
 
 
 def _do_task_schedule(arguments: dict) -> dict:
@@ -1213,7 +1222,8 @@ OPERATIONS: dict[str, Operation] = {op.name: op for op in (
         errors=("task_not_found", "task_changed", "task_active_immutable", "task_not_editable", "review_input_invalid",
                 "no_changes", "access_policy_invalid", "state_home_invalid", "subtask_policy_invalid"),
         client_consent=True,
-        effects="subtask_policy v2 is material: changing it withdraws approval and run authorization; "
+        effects="subtask_policy_change returns canonical before/after, changed and approval_withdrawn plus the next approval step. "
+                "subtask_policy v2 is material: changing it withdraws approval and run authorization; "
                 "it must remain covered by the parent's effective write access. Rewrites the draft. A planned task returns to draft. A queued task that is only "
                 "renamed keeps its place and its approval; any other change returns it to draft and "
                 "withdraws the approval. Results, delivery and errors of earlier runs are kept. "

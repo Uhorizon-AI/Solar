@@ -304,3 +304,65 @@ def test_queued_writer_rename_keeps_approval(writer_args):
     assert result['status'] == 'queued'
     for key in ('approved_digest', 'run_authorized_digest', 'approved_consent'):
         assert dict(after['frontmatter'])[key] == dict(before['frontmatter'])[key]
+
+
+@pytest.mark.parametrize('operation', ['task.create', 'task.update'])
+def test_template_nul_is_refused_before_storage(writer_args, operation):
+    policy = copy.deepcopy(writer_args['subtask_policy'])
+    policy['templates'][0]['instructions'] += '\x00tail'
+    if operation == 'task.create': args = dict(writer_args, subtask_policy=policy)
+    else:
+        made = run('task.create', writer_args)
+        original = stored(made['id'])
+        args = dict(task_id=made['id'], expected_row_version=made['row_version'], subtask_policy=policy)
+    body, error = execute(operation, args)
+    assert error and body['code'] == 'invalid_arguments', body
+    if operation == 'task.update': assert stored(made['id']) == original
+    else: assert not search(scope='tasks')['tasks']
+
+
+@pytest.mark.skipif(sys.platform != 'darwin', reason='Native writing verified on macOS only')
+def test_native_authorization_and_policy_change_cross_jsonrpc(writer_args, solar_env):
+    class ConsentClient(mcp_probe.Client):
+        def request(self, method, params=None):
+            if method == 'initialize':
+                params = dict(params, capabilities={'elicitation': {'form': {}}})
+            self._id += 1
+            self.process.stdin.write(json.dumps(dict(jsonrpc='2.0', id=self._id, method=method, params=params or {})) + '\n')
+            self.process.stdin.flush()
+            while True:
+                message = json.loads(self.process.stdout.readline())
+                if message.get('method') != 'elicitation/create': return message
+                self.forms.append(message['params'])
+                self.process.stdin.write(json.dumps(dict(jsonrpc='2.0', id=message['id'], result={'action': 'decline'})) + '\n')
+                self.process.stdin.flush()
+        def __init__(self, **kwargs):
+            self.forms = []
+            super().__init__(**kwargs)
+    policy = writer_args['subtask_policy']
+    policy['templates'][0]['instructions'] = 'Write first line.\n' + 'a' * 600 + '\nComplete marker.'
+    with ConsentClient(env=solar_env.env, cwd=str(solar_env.workspace)) as client:
+        made = payload(client.call_tool('solar_execute', dict(operation='task.create', arguments=dict(writer_args, queue=True))))['result']
+        args = dict(task_id=made['id'], expected_row_version=made['row_version'])
+        denied = payload(client.call_tool('solar_execute', dict(operation='task.authorize_run', arguments=args)))
+        assert len(client.forms) == 1 and 'result' not in denied
+        shown = client.forms[0]['message']
+        assert 'max_children' in shown and 'max_access' in shown and 'claude' in shown
+        assert json.dumps(policy['templates'][0]['instructions'])[1:-1] in shown
+        equivalent = copy.deepcopy(policy)
+        equivalent['templates'][0].pop('inputs')
+        equivalent['max_access'].pop('resources')
+        same = payload(client.call_tool('solar_execute', dict(operation='task.update', arguments=dict(args, subtask_policy=equivalent))))['result']
+        assert same['status'] == 'queued'
+        assert same['subtask_policy_change']['before'] == same['subtask_policy_change']['after']
+        assert not same['subtask_policy_change']['changed'] and not same['subtask_policy_change']['approval_withdrawn']
+        changed = copy.deepcopy(policy)
+        changed['templates'][0]['instructions'] += ' New approved work.'
+        update = dict(args, expected_row_version=same['row_version'], subtask_policy=changed)
+        result = payload(client.call_tool('solar_execute', dict(operation='task.update', arguments=update)))['result']
+        assert result['status'] == 'draft'
+        assert result['subtask_policy_change']['before'] == policy
+        assert result['subtask_policy_change']['after'] == changed
+        assert result['subtask_policy_change']['changed'] and result['subtask_policy_change']['approval_withdrawn']
+        assert 'task.authorize_run' in result['subtask_policy_change']['next']
+        assert len(client.forms) == 1  # update uses client permission, no native form

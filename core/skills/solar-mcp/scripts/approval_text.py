@@ -426,7 +426,11 @@ def _state_home_text(copy: dict, skill, planet) -> str:
 
 def _writing_policy_text(raw):
     """Show every bounded policy field, including full instructions; never excerpt consent."""
-    policy = json.loads(raw) if isinstance(raw, str) else raw
+    import solar_state
+    try:
+        policy = solar_state.parse_subtask_policy(raw)
+    except solar_state.FormatError:
+        return _verbatim(str(raw))  # Keep corrupt policy visible; authorization validation still refuses it.
     if not isinstance(policy, dict) or policy.get("version") != 2:
         return None
     return _verbatim(json.dumps(policy, ensure_ascii=False, indent=2, sort_keys=True))
