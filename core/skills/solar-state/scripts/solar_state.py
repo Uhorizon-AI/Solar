@@ -1516,9 +1516,9 @@ def _blocked(conn: sqlite3.Connection, pairs: list[list[str]]) -> bool:
     return False
 
 
-# An authorization kept for audit after its occurrence closed. The prefix is not a template
-# key shape the policy accepts as the only key of a live child (`retired.<run>.<key>`).
-_RETIRED_AUTHORIZATION = re.compile(r"^retired\.\d+\.")
+# An authorization kept for audit after its occurrence closed. The prefix cannot be a
+# live template key: those match `_SLUG_RE` (`retired.1.area` is a legal key).
+_RETIRED_AUTHORIZATION_PREFIX = "#retired."
 
 
 def _subtask_manifest(pairs: list[list[str]]) -> list[tuple[str, str]]:
@@ -1547,7 +1547,11 @@ def _open_batch_continuation(pairs: list[list[str]]) -> bool:
 
 
 def _authorization_retired(child_key: str) -> bool:
-    return _RETIRED_AUTHORIZATION.match(child_key or "") is not None
+    return (child_key or "").startswith(_RETIRED_AUTHORIZATION_PREFIX)
+
+
+def _retired_authorization_key(run_count: int, key: str) -> str:
+    return f"{_RETIRED_AUTHORIZATION_PREFIX}{run_count}.{key}"
 
 
 def _active_authorizations(conn, parent_id: str) -> dict:
@@ -1558,12 +1562,21 @@ def _active_authorizations(conn, parent_id: str) -> dict:
 
 
 def _without_subtask_results(body: str) -> str:
-    """Drop the runtime `## Subtask results` block. Instructions and other sections stay."""
+    """Drop `## Subtask results` and the headings a child wrote inside it.
+
+    The block runs until the next runtime section (`## Delivery`, `## Execution Error`,
+    `## Result`) or the end of the body. A nested `## Hallazgos` is part of the
+    results; leaving it would change the approved definition of the next occurrence.
+    """
     kept: list[str] = []
     skipping = False
     for line in body.splitlines(keepends=True):
         if line.startswith("## "):
-            skipping = line.rstrip("\r\n") == "## Subtask results"
+            if line.rstrip("\r\n") == "## Subtask results":
+                skipping = True
+                continue
+            if skipping and _is_runtime_heading(line):
+                skipping = False
         if not skipping:
             kept.append(line)
     return "".join(kept)
@@ -1582,7 +1595,7 @@ def _retire_subtask_batch(conn, task_id: str, pairs: list[list[str]], run_count:
     retired = []
     for key, row in active.items():
         conn.execute("UPDATE task_authorizations SET child_key = ? WHERE task_id = ?",
-                     (f"retired.{run_count}.{key}", row["task_id"]))
+                     (_retired_authorization_key(run_count, key), row["task_id"]))
         retired.append(dict(key=key, id=row["task_id"]))
     conn.execute("DELETE FROM subtask_plans WHERE parent_id = ?", (task_id,))
     _audit(conn, "subtask_batch_closed", task_id=task_id, run_count=run_count, children=retired)
@@ -2585,8 +2598,11 @@ def _awaiting(conn, row, pairs: list[list[str]], moment: datetime, record: bool)
         return "awaiting_approval"
     if str(_field(pairs, "recurring") or "").lower() == "true":
         # Only this occurrence lapses: the schedule and the approval stay, the next one starts its own wait.
-        _set_pair(pairs, "recurring_last_run", " " + _now())
-        _write_task(conn, task_id, "queued", pairs, row["body"], insert=False)
+        # An open subtask batch is still that occurrence. Moving the stamp would make the next
+        # window look already run while the batch is unfinished.
+        if not _batch_open(pairs):
+            _set_pair(pairs, "recurring_last_run", " " + _now())
+            _write_task(conn, task_id, "queued", pairs, row["body"], insert=False)
         outcome = "occurrence_skipped"
     else:
         Session._withdraw_approval(conn, task_id, pairs, "approval_wait_expired", "approval-wait")

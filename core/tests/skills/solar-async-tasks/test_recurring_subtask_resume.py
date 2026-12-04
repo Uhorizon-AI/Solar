@@ -111,7 +111,7 @@ def test_start_next_does_not_restamp_a_continuation(tmp_path):
             [("title", json.dumps("Parent")), ("recurring", json.dumps("true")),
              ("scheduled_time", json.dumps("08:45")), ("scheduled_weekdays", json.dumps("1")),
              ("scheduled_timezone", json.dumps("UTC")),
-             ("recurring_last_run", json.dumps("2026-12-04T08:45:00Z"))],
+             ("recurring_last_run", json.dumps("2999-01-01T00:00:00Z"))],
             "\n# Parent\n\nRun.\n", status="queued")
         untouched = store.task_field(parent, "recurring_last_run")
     refused = subprocess.run(["bash", str(SCRIPTS / "start_next.sh")], env=env,

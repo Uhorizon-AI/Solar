@@ -81,10 +81,16 @@ authorization, cancellation, capacity, resources, access and any dependency
 that is still open still apply. Completing the occurrence closes the batch:
 the manifest, the synthesis marker, the saved plan and the active
 authorization keys are cleared or retired, and `## Subtask results` is removed
-from the live body. `task_links` and the retired authorization rows stay, so
+from the live body, including headings the child wrote inside that block.
+`task_links` and the retired authorization rows stay, so
 the next occurrence creates new children instead of reusing the previous
-results. A synthesis that already started still fails closed with
-`subtask_synthesis_uncertain` and is not replayed. If the executor dies after
+results. A retired authorization key starts with `#retired.`, which is not a
+legal template key. An open batch that is still waiting for `task.authorize_run`
+does not move `recurring_last_run` when that wait expires. A synthesis that
+already started still fails closed with `subtask_synthesis_uncertain` and is
+not replayed. The automatic claim refuses that parent. A named claim may take
+it for explicit recovery: it does not rewrite `recurring_last_run`, and
+`synthesis_begin` still refuses a second attempt. If the executor dies after
 the batch exists and before synthesis, the supervisor parks the parent on
 those children instead of failing the occurrence.
 

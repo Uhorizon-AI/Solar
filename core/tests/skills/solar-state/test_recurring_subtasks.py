@@ -107,7 +107,7 @@ def test_two_occurrences_isolate_the_batch_and_resume_outside_the_window(ready, 
         assert store.task_field(parent, "recurring_last_run") == last_run
         retired = [row["child_key"] for row in store.conn.execute(
             "SELECT child_key FROM task_authorizations WHERE parent_id = ?", (parent,))]
-        assert retired == [f"retired.1.{first[0]['key']}"]
+        assert retired == [f"#retired.1.{first[0]['key']}"]
         assert {row["child_id"] for row in store.task_children(parent)} == {first[0]["id"]}
 
         assert store.task_claim_next_detail("worker", now=TUESDAY_LATE)["task"] is None
@@ -280,3 +280,68 @@ def test_one_off_and_plain_recurring_tasks_keep_their_previous_behavior(ready, t
             "\n# Bare one-off\n\nRun once.\n", status="queued")
         assert store.task_claim_next_detail("worker", now=MONDAY_NOON)["task"] is None
         assert {item["id"]: item["reason"] for item in store.queue_waits(now=MONDAY_NOON)}[bare] == "outside_schedule"
+
+
+def test_closing_removes_child_headings_inside_subtask_results(ready, tmp_path, monkeypatch):
+    fields, policy = _writer(ready, tmp_path, monkeypatch)
+    with solar_state.session(ready, auto_backup=False) as store:
+        parent = _parent(store, fields)
+        children = _phase1(store, parent, policy, MONDAY)
+        _finish_child(store, children[0]["id"])
+        token = _resume(store, parent, MONDAY_NOON, store.task_field(parent, "recurring_last_run"))
+        assert store.synthesis_begin(parent, token=token) is True
+        _results(store, parent, "## Hallazgos\n\nnested finding\n\n## Result\n\nkeep the result\n")
+        assert store.task_complete(parent, token=token) == "queued"
+        body = store.task_get(parent)["body"]
+        assert "## Subtask results" not in body
+        assert "Hallazgos" not in body and "nested finding" not in body
+        assert "## Result" in body and "keep the result" in body
+        assert "Select the report" in body
+
+
+def test_a_live_key_shaped_like_retired_dot_number_still_isolates(ready, tmp_path, monkeypatch):
+    fields, policy = _writer(ready, tmp_path, monkeypatch)
+    policy["templates"][0]["key"] = "retired.1.area"
+    fields["subtask_policy"] = json.dumps(policy)
+    with solar_state.session(ready, auto_backup=False) as store:
+        parent = _parent(store, fields)
+        first = _phase1(store, parent, policy, MONDAY)
+        _finish_child(store, first[0]["id"])
+        token = _resume(store, parent, MONDAY_NOON, store.task_field(parent, "recurring_last_run"))
+        assert store.synthesis_begin(parent, token=token) is True
+        assert store.task_complete(parent, token=token) == "queued"
+        stored = [row["child_key"] for row in store.conn.execute(
+            "SELECT child_key FROM task_authorizations WHERE parent_id = ?", (parent,))]
+        assert stored == ["#retired.1.retired.1.area"]
+        second_claim = store.task_claim_next_detail("worker", now=WEDNESDAY)
+        assert second_claim["task"]["id"] == parent
+        second = store.materialize_children(parent, _declarations(policy), token=second_claim["token"])
+        assert second[0]["id"] != first[0]["id"]
+        assert second[0]["key"] == "retired.1.area"
+
+
+def test_an_open_batch_keeps_its_stamp_when_run_authorization_expires(ready, tmp_path, monkeypatch):
+    fields, policy = _writer(ready, tmp_path, monkeypatch)
+    stamps = {"at": "2026-12-07T12:00:00Z"}
+    monkeypatch.setattr(solar_state, "_now", lambda: stamps["at"])
+    with solar_state.session(ready, auto_backup=False) as store:
+        parent = _parent(store, fields)
+        children = _phase1(store, parent, policy, MONDAY)
+        last_run = store.task_field(parent, "recurring_last_run")
+        _finish_child(store, children[0]["id"])
+        store.task_set(parent, "approved_consent", json.dumps("client"))
+        store.task_unset(parent, "run_authorized_digest")
+        waiting = store.task_claim_detail(parent, "worker", now=MONDAY_NOON)
+        assert waiting == dict(claimed=False, reason="awaiting_approval")
+        assert store.task_field(parent, "recurring_last_run") == last_run
+        stamps["at"] = "2026-12-11T12:00:00Z"
+        expired = store.task_claim_detail(
+            parent, "worker", now=datetime(2026, 12, 11, 12, 0, tzinfo=timezone.utc))
+        assert expired == dict(claimed=False, reason="approval_wait_expired")
+        assert store.task_field(parent, "recurring_last_run") == last_run
+        store.task_authorize_run(parent, expected_row_version=store.task_get(parent)["row_version"])
+        token = _resume(store, parent, WEDNESDAY, last_run)
+        assert store.synthesis_begin(parent, token=token) is True
+        assert store.task_complete(parent, token=token) == "queued"
+        nxt = store.task_claim_next_detail("worker", now=WEDNESDAY)
+        assert nxt["task"]["id"] == parent
