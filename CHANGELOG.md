@@ -6,6 +6,8 @@ The format is based on Keep a Changelog.
 
 ## [Unreleased]
 
+## [0.66.1] - 2026-12-05
+
 ### Fixed
 - tasks: a recurring parent with subtasks resumes synthesis after the current batch is terminal, including outside its schedule window, and that resume does not rewrite `recurring_last_run`. Completing the occurrence closes the batch (manifest, synthesis marker, saved plan and active authorizations) while keeping historical child links. An interrupted synthesis still fails closed (`subtask_synthesis_uncertain`) instead of replaying. An open batch keeps its occurrence stamp when run authorization expires, retired authorization keys cannot collide with a live template key, and `## Subtask results` is removed through child headings nested inside it.
 
