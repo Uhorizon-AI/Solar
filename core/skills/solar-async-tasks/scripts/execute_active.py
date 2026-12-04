@@ -634,9 +634,9 @@ def read_subtask_manifest(task_file: pathlib.Path) -> List[Tuple[str, str]]:
 def write_subtask_manifest(task_file: pathlib.Path, pairs: List[Tuple[str, str]]) -> None:
     """Write the manifest as one scalar line, the only shape set_meta supports.
 
-    This field is the durable record of which children were this parent's, and
-    it is never cleared — unlike blocked_by_task_ids, which is the traffic light
-    of the wait and is dropped on unblock and on activate.
+    This field is the active batch. A recurring parent drops it when that
+    occurrence completes; historical children stay in task_links and the audit.
+    blocked_by_task_ids is only the wait, and is dropped on unblock and on activate.
     """
     value = ",".join(f"{key}={task_id}" for key, task_id in pairs)
     upsert_frontmatter_key(task_file, "subtask_ids", json.dumps(value))

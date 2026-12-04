@@ -522,6 +522,7 @@ _WAIT_KINDS = (
     ("occurrence_already_ran", "other"),
     ("recurring_without_schedule", "other"),
     ("outside_schedule", "other"),
+    ("subtask_synthesis_uncertain", "recovery"),
     ("approval_digest_mismatch", "other"),
     ("awaiting_approval", "authorization"),
     ("approval_wait_expired", "authorization"),

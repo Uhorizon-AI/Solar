@@ -1516,6 +1516,91 @@ def _blocked(conn: sqlite3.Connection, pairs: list[list[str]]) -> bool:
     return False
 
 
+# An authorization kept for audit after its occurrence closed. The prefix cannot be a
+# live template key: those match `_SLUG_RE` (`retired.1.area` is a legal key).
+_RETIRED_AUTHORIZATION_PREFIX = "#retired."
+
+
+def _subtask_manifest(pairs: list[list[str]]) -> list[tuple[str, str]]:
+    """Active batch as (key, child id). Empty when this occurrence has no batch yet."""
+    found = []
+    for chunk in _csv(_field(pairs, "subtask_ids")):
+        key, sep, task_id = chunk.partition("=")
+        key, task_id = key.strip(), task_id.strip()
+        if sep and key and task_id:
+            found.append((key, task_id))
+    return found
+
+
+def _batch_open(pairs: list[list[str]]) -> bool:
+    """True when a batch was materialized and this occurrence has not closed it."""
+    return bool(_subtask_manifest(pairs))
+
+
+def _synthesis_started(pairs: list[list[str]]) -> bool:
+    return bool((_field(pairs, "subtask_synthesis_started") or "").strip())
+
+
+def _open_batch_continuation(pairs: list[list[str]]) -> bool:
+    """The occurrence already started and still owes synthesis. Scheduling does not apply."""
+    return _batch_open(pairs) and not _synthesis_started(pairs)
+
+
+def _authorization_retired(child_key: str) -> bool:
+    return (child_key or "").startswith(_RETIRED_AUTHORIZATION_PREFIX)
+
+
+def _retired_authorization_key(run_count: int, key: str) -> str:
+    return f"{_RETIRED_AUTHORIZATION_PREFIX}{run_count}.{key}"
+
+
+def _active_authorizations(conn, parent_id: str) -> dict:
+    """Live provenance for the current batch. Retired rows stay for audit and do not count."""
+    return {row["child_key"]: row for row in conn.execute(
+        "SELECT * FROM task_authorizations WHERE parent_id = ?", (parent_id,))
+            if not _authorization_retired(row["child_key"])}
+
+
+def _without_subtask_results(body: str) -> str:
+    """Drop `## Subtask results` and the headings a child wrote inside it.
+
+    The block runs until the next runtime section (`## Delivery`, `## Execution Error`,
+    `## Result`) or the end of the body. A nested `## Hallazgos` is part of the
+    results; leaving it would change the approved definition of the next occurrence.
+    """
+    kept: list[str] = []
+    skipping = False
+    for line in body.splitlines(keepends=True):
+        if line.startswith("## "):
+            if line.rstrip("\r\n") == "## Subtask results":
+                skipping = True
+                continue
+            if skipping and _is_runtime_heading(line):
+                skipping = False
+        if not skipping:
+            kept.append(line)
+    return "".join(kept)
+
+
+def _retire_subtask_batch(conn, task_id: str, pairs: list[list[str]], run_count: int) -> None:
+    """Close the batch that just finished so the next occurrence cannot reuse it.
+
+    Historical `task_links` and the authorization rows stay. The active key is renamed
+    so the next batch can use the same template key. The saved plan is dropped: it is
+    immutable only for the occurrence that declared it."""
+    active = _active_authorizations(conn, task_id)
+    plan = conn.execute("SELECT 1 FROM subtask_plans WHERE parent_id = ?", (task_id,)).fetchone()
+    if not _batch_open(pairs) and not active and not plan and not _synthesis_started(pairs):
+        return
+    retired = []
+    for key, row in active.items():
+        conn.execute("UPDATE task_authorizations SET child_key = ? WHERE task_id = ?",
+                     (_retired_authorization_key(run_count, key), row["task_id"]))
+        retired.append(dict(key=key, id=row["task_id"]))
+    conn.execute("DELETE FROM subtask_plans WHERE parent_id = ?", (task_id,))
+    _audit(conn, "subtask_batch_closed", task_id=task_id, run_count=run_count, children=retired)
+
+
 NOTIFY_RUN_KEYS = ("notify_delivered", "notify_delivered_run", "notify_status", "notify_error",
                    "notify_attempted_at", "failure_code")
 
@@ -2513,8 +2598,11 @@ def _awaiting(conn, row, pairs: list[list[str]], moment: datetime, record: bool)
         return "awaiting_approval"
     if str(_field(pairs, "recurring") or "").lower() == "true":
         # Only this occurrence lapses: the schedule and the approval stay, the next one starts its own wait.
-        _set_pair(pairs, "recurring_last_run", " " + _now())
-        _write_task(conn, task_id, "queued", pairs, row["body"], insert=False)
+        # An open subtask batch is still that occurrence. Moving the stamp would make the next
+        # window look already run while the batch is unfinished.
+        if not _batch_open(pairs):
+            _set_pair(pairs, "recurring_last_run", " " + _now())
+            _write_task(conn, task_id, "queued", pairs, row["body"], insert=False)
         outcome = "occurrence_skipped"
     else:
         Session._withdraw_approval(conn, task_id, pairs, "approval_wait_expired", "approval-wait")
@@ -2532,8 +2620,10 @@ def _eligibility(conn, row, pairs: list[list[str]], moment: datetime, *, manual:
     """Why a queued task cannot be claimed for reasons of its own, or None.
 
     The worker's selection rules (the schedule window and the occurrence a recurring task already ran) are not
-    applied when a person starts a task by name (`manual`). Everything else is revalidated
-    at every claim, inside its transaction."""
+    applied when a person starts a task by name (`manual`), nor when the claim resumes an occurrence
+    whose subtask batch is still open and has not started synthesis. A batch whose synthesis already
+    started is not claimed again: that would replay it or consume the next occurrence. Everything else
+    is revalidated at every claim, inside its transaction."""
     task_id = row["id"]
     if conn.execute("SELECT 1 FROM execution_reservations r JOIN execution_lifecycle l "
                     "ON l.token = r.token WHERE r.task_id = ? AND l.ending_at IS NOT NULL",
@@ -2544,13 +2634,16 @@ def _eligibility(conn, row, pairs: list[list[str]], moment: datetime, *, manual:
     if _blocked(conn, pairs):
         return "blocked_by_dependency"
     if not manual:
-        not_ready = _recurring_ready(pairs, moment.timestamp())
-        if not_ready:
-            return not_ready
-        if not scheduled_now(_field(pairs, "scheduled_time"), _field(pairs, "scheduled_weekdays"),
-                             moment, _field(pairs, "scheduled_timezone"),
-                             recurring=str(_field(pairs, "recurring") or "").lower() == "true"):
-            return "outside_schedule"
+        if _batch_open(pairs) and _synthesis_started(pairs):
+            return "subtask_synthesis_uncertain"
+        if not _open_batch_continuation(pairs):
+            not_ready = _recurring_ready(pairs, moment.timestamp())
+            if not_ready:
+                return not_ready
+            if not scheduled_now(_field(pairs, "scheduled_time"), _field(pairs, "scheduled_weekdays"),
+                                 moment, _field(pairs, "scheduled_timezone"),
+                                 recurring=str(_field(pairs, "recurring") or "").lower() == "true"):
+                return "outside_schedule"
     reason = _approval_gate(conn, task_id, row["row_version"], pairs, row["body"], record=record)
     if reason:
         return reason
@@ -2765,6 +2858,25 @@ class Session:
             pairs = json.loads(row["frontmatter"])
             _set_pair(pairs, key, f" {value}" if value != "" else "")
             _write_task(conn, task_id, row["status"], pairs, row["body"], insert=False)
+
+    def stamp_recurring_occurrence(self, task_id: str) -> bool:
+        """Record `recurring_last_run` for a claim that starts an occurrence.
+
+        False when the task is not recurring, or when it already has an open subtask batch:
+        resuming that batch must not move the stamp onto the continuation, or the next
+        occurrence looks as if it had already run. The caller stamps only after the claim's
+        hooks have passed."""
+        with _transaction(self.conn) as conn:
+            row = conn.execute("SELECT status, frontmatter, body FROM tasks WHERE id = ?",
+                               (task_id,)).fetchone()
+            if row is None:
+                raise StateError(f"no task {task_id}")
+            pairs = json.loads(row["frontmatter"])
+            if str(_field(pairs, "recurring") or "").lower() != "true" or _batch_open(pairs):
+                return False
+            _set_pair(pairs, "recurring_last_run", " " + _now())
+            _write_task(conn, task_id, row["status"], pairs, row["body"], insert=False)
+            return True
 
     def task_notice_record(self, task_id: str, run: str, *, error: Optional[str] = None,
                            at: Optional[str] = None) -> bool:
@@ -3261,7 +3373,9 @@ class Session:
                 _note_wait(conn, task_id, access, reason, policy, target=None)
                 return dict(claimed=False, reason=reason)
             stamp = {}
-            if stamp_last_run and str(_field(pairs, "recurring") or "").lower() == "true":
+            # A continuation already stamped this occurrence when phase 1 was claimed.
+            if (stamp_last_run and str(_field(pairs, "recurring") or "").lower() == "true"
+                    and not _batch_open(pairs)):
                 stamp = {"recurring_last_run": _now()}
             _move(conn, task_id, "active", worker, fields=stamp,
                   extra={"claimed_by": worker, "claimed_at": _now()}, handoff=True)
@@ -3446,9 +3560,11 @@ class Session:
 
         A cancellation becomes `cancelled`. Otherwise the task is `completed`
         and, when it is recurring, either archived (the run cap is reached) or
-        queued again for the next run. The whole sequence is one transaction.
-        Resource hooks run before this, in the caller: a hook that fails should
-        `task_fail` instead.
+        queued again for the next run. A recurring completion also closes the
+        subtask batch (manifest, synthesis marker, saved plan, active
+        authorizations) so the next occurrence starts clean. Child links stay.
+        The whole sequence is one transaction. Resource hooks run before this,
+        in the caller: a hook that fails should `task_fail` instead.
         """
         who = actor or ("cancel" if cancelled else "complete")
         with _transaction(self.conn) as conn:
@@ -3477,10 +3593,25 @@ class Session:
             except ValueError:
                 cap = 0
             fields = {"recurring_run_count": str(count)}
+            active = _active_authorizations(conn, task_id)
+            plan = conn.execute("SELECT 1 FROM subtask_plans WHERE parent_id = ?", (task_id,)).fetchone()
+            # Only a batch this occurrence actually ran is closed. A recurring task may
+            # carry generated sections, including `## Subtask results`, without being a parent.
+            closing = bool(_batch_open(pairs) or _synthesis_started(pairs) or active or plan)
+            if closing:
+                _retire_subtask_batch(conn, task_id, pairs, count)
+
+            def _closed_body(body: str) -> str:
+                return _without_subtask_results(body)
+
+            drop = ("subtask_ids", "subtask_synthesis_started") if closing else ()
+            rewrite = _closed_body if closing else None
             if cap > 0 and count >= cap:
-                _move(conn, task_id, "archived", who, fields=fields)
+                _move(conn, task_id, "archived", who, fields=fields, drop=drop,
+                      rewrite_body=rewrite)
                 return "archived"
-            _move(conn, task_id, "queued", who, fields=fields)
+            _move(conn, task_id, "queued", who, fields=fields, drop=drop,
+                  rewrite_body=rewrite)
             return "queued"
 
     def task_fail(self, task_id: str, suffix: str, *, actor: Optional[str] = None,
@@ -4050,13 +4181,20 @@ class Session:
         """One synthesis attempt per approved batch. A crash is uncertain, never retried silently."""
         with _transaction(self.conn) as conn:
             _execution_snapshot(conn, parent_id, token)
-            rows = list(conn.execute("SELECT t.id, t.status FROM task_links l JOIN tasks t "
-                                     "ON t.id = l.child_id WHERE l.parent_id = ? ORDER BY t.id", (parent_id,)))
-            if not rows or any(row["status"] not in TERMINAL_STATUSES for row in rows):
-                return False
             task = conn.execute("SELECT frontmatter, body FROM tasks WHERE id = ?", (parent_id,)).fetchone()
             pairs = json.loads(task["frontmatter"])
-            if _field(pairs, "subtask_synthesis_started"):
+            rows = list(conn.execute("SELECT t.id, t.status FROM task_links l JOIN tasks t "
+                                     "ON t.id = l.child_id WHERE l.parent_id = ? ORDER BY t.id", (parent_id,)))
+            manifest_ids = [child_id for _key, child_id in _subtask_manifest(pairs)]
+            if manifest_ids:
+                # Historical links from earlier occurrences stay; only this batch is synthesized.
+                by_id = {row["id"]: row for row in rows}
+                if any(child_id not in by_id for child_id in manifest_ids):
+                    return False
+                rows = [by_id[child_id] for child_id in manifest_ids]
+            if not rows or any(row["status"] not in TERMINAL_STATUSES for row in rows):
+                return False
+            if _synthesis_started(pairs):
                 return False
             _set_pair(pairs, "subtask_synthesis_started", " " + json.dumps(_now()))
             _write_task(conn, parent_id, "active", pairs, task["body"], insert=False)
@@ -4130,8 +4268,7 @@ class Session:
                     selected.append((key, matches[0], entry))
                 if used != set(reviews):
                     raise StateError("subtask_authorization_required")
-                existing = {r["child_key"]: r for r in conn.execute(
-                    "SELECT * FROM task_authorizations WHERE parent_id = ?", (parent_id,))}
+                existing = _active_authorizations(conn, parent_id)
                 if len(set(existing) | used) > policy["max_children"]:
                     raise StateError("subtask_authorization_required")
                 result = []
@@ -4203,8 +4340,7 @@ class Session:
             if template["key"] in selected:
                 raise StateError("subtask_authorization_required")
             selected[template["key"]] = template
-        existing = {r["child_key"]: r for r in conn.execute(
-            "SELECT * FROM task_authorizations WHERE parent_id = ?", (parent_id,))}
+        existing = _active_authorizations(conn, parent_id)
         if len(set(existing) | set(selected)) > policy["max_children"]:
             raise StateError("subtask_authorization_required")
         # One immutable plan per execution: retries cannot replace/add/drop items.
@@ -4847,6 +4983,10 @@ def _cli(argv: list[str]) -> int:
     claim.add_argument("--worker", required=True)
     claim.add_argument("--stamp-last-run", action="store_true",
                        help="record recurring_last_run in the claim transaction")
+    occurrence = task.add_parser(
+        "stamp-occurrence",
+        help="record recurring_last_run unless this claim resumes an open subtask batch")
+    occurrence.add_argument("id")
     task.add_parser("list-unapproved", help="queued tasks the worker will not claim, and why")
     draft = task.add_parser("return-to-draft", help="queued -> draft, approval withdrawn")
     draft.add_argument("id")
@@ -4982,6 +5122,9 @@ def _cli(argv: list[str]) -> int:
                     came = s.task_transition(args.id, args.to, args.expected_from, actor=args.actor,
                                              token=args.token)
                     _print(dict(id=args.id, from_status=came, to_status=args.to))
+                elif args.cmd == "stamp-occurrence":
+                    stamped = s.stamp_recurring_occurrence(args.id)
+                    _print(dict(id=args.id, stamped=stamped))
                 elif args.cmd == "claim":
                     result = s.task_claim_detail(args.id, args.worker,
                                                stamp_last_run=args.stamp_last_run)
