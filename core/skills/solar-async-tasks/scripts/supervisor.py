@@ -12,7 +12,9 @@ signal arrives (SIGUSR1), with a poll of at most one second as the floor.
 The executor marks its reservation ending when it finishes the task. The supervisor verifies that
 all recorded groups are gone (and stops only verified stragglers), releases the reservation, and takes
 over only what an executor left unfinished: it never re-runs a task whose outcome is uncertain, and
-an owner it cannot identify stays blocked and visible.
+an owner it cannot identify stays blocked and visible. A parent that already materialized its
+batch and has not started synthesis is parked on those children instead of failed; a synthesis
+that already started is still failed closed.
 
 Usage:  supervisor.py run        (what the launcher starts; not meant to be run by hand)
 """
@@ -639,8 +641,8 @@ class Supervisor:
                     self.cooldown[task_id] = time.monotonic() + self.cooldown_seconds
                     return False
         with self._session() as store:
-            if (store.task_field(task_id, "recurring") or "") == "true":
-                store.task_set(task_id, "recurring_last_run", lib.iso(time.time()))
+            # Phase 1 stamps the occurrence. Resuming its open batch must not move the stamp.
+            store.stamp_recurring_occurrence(task_id)
             store.task_unset(task_id, "blocked_by_task_ids")
         return True
 
@@ -811,9 +813,21 @@ class Supervisor:
             if status != "active" or not row or row.get("token") != ex.token:
                 return "finished_by_its_executor"
             unattached = row.get("owner_pid") is None
+            child_ids: list[str] = []
+            if not unattached:
+                task = store.task_get(ex.task_id) or {}
+                pairs = task.get("frontmatter") or []
+                if solar_state._open_batch_continuation(pairs):
+                    child_ids = [child_id for _key, child_id in solar_state._subtask_manifest(pairs)]
             if store.cancellation_requested(ex.task_id):
                 store.task_complete(ex.task_id, cancelled=True, token=ex.token)
                 return "cancelled"
+        if child_ids:
+            # The executor died after the batch existed and before synthesis. Park the parent
+            # on those children; do not fail the occurrence and do not start another one.
+            with self._session() as store:
+                store.task_await(ex.task_id, child_ids, token=ex.token)
+            return "parked_for_subtasks"
         if unattached:
             # it never took its execution (it exited, or hung, before attaching): nothing ran
             self._start_failure(ex.task_id, ex.token, ex.worker,

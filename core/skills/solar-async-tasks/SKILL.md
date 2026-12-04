@@ -163,7 +163,7 @@ Use parent tasks when final output depends on approved independent child reviews
 Rules:
 
 - Execution 1 **declares** children in a `<subtasks>` block and stops. The provider never writes into the queue: the worker materializes only exact templates and inputs covered by the parent's approved `subtask_policy`.
-- The worker records them in `subtask_ids` (durable) and requeues the parent with `blocked_by_task_ids` (the wait's traffic light).
+- The worker records them in `subtask_ids` (the active batch) and requeues the parent with `blocked_by_task_ids` (the wait's traffic light). A recurring parent drops that batch when the occurrence completes; historical child links stay.
 - `start_next.sh` skips the parent until child tasks are terminal.
 - `completed`, `archived`, `cancelled`, and `error` are terminal for dependency purposes.
 - Execution 2 reads `## Subtask results`, including failures, and starts one recorded synthesis attempt. An uncertain interrupted attempt requires explicit recovery.

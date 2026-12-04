@@ -67,11 +67,26 @@ requires explicit recovery (`subtask_synthesis_uncertain`), not silent replay.
 The parent produces the final artifact and delivery, identifying any failed or
 uncovered part. The children never deliver to the origin chat.
 
-`subtask_ids` is the durable batch identity. `blocked_by_task_ids` is only the
+`subtask_ids` is the active batch. `blocked_by_task_ids` is only the
 wait condition and is removed on unblock; do not use it as an execution-2 signal.
-`## Subtask results` is the synthesis input. Depth is one; a restricted child's
+`## Subtask results` is the synthesis input for that batch. Depth is one; a restricted child's
 `<subtasks>` text is inert. Legacy children without recorded provenance do not
 become executable merely because they name a parent.
+
+A recurring parent is a continuation of the occurrence that materialized the
+batch until that batch's synthesis has started. The continuation is claimed
+when every child in the batch is terminal, including outside the schedule
+window, and it does not rewrite `recurring_last_run`. Approval, run
+authorization, cancellation, capacity, resources, access and any dependency
+that is still open still apply. Completing the occurrence closes the batch:
+the manifest, the synthesis marker, the saved plan and the active
+authorization keys are cleared or retired, and `## Subtask results` is removed
+from the live body. `task_links` and the retired authorization rows stay, so
+the next occurrence creates new children instead of reusing the previous
+results. A synthesis that already started still fails closed with
+`subtask_synthesis_uncertain` and is not replayed. If the executor dies after
+the batch exists and before synthesis, the supervisor parks the parent on
+those children instead of failing the occurrence.
 
 ## Writing children (policy version 2)
 

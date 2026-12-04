@@ -55,10 +55,9 @@ print(", ".join("%s (%s)" % (r.get("id") or "-", r.get("reason")) for r in rows[
 
     # Unlike activate.sh (hooks run before its claim, which stamps the interval itself),
     # the hooks here run after the claim and may release it: the interval is stamped only
-    # once they have passed, so a blocked task does not consume it.
-    if [[ "$(task_field "$TASK_ID" "recurring")" == "true" ]]; then
-        state task set "$TASK_ID" recurring_last_run "$(date -u +%Y-%m-%dT%H:%M:%SZ)" >/dev/null
-    fi
+    # once they have passed, so a blocked task does not consume it. Resuming an open
+    # subtask batch does not move recurring_last_run.
+    state task stamp-occurrence "$TASK_ID" >/dev/null
     state task unset "$TASK_ID" blocked_by_task_ids >/dev/null
 
     if [[ -n "${SOLAR_CLAIM_FILE:-}" ]]; then
