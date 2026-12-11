@@ -2,7 +2,7 @@
 
 ## Trust boundary
 
-The model proposes a tool call. For `task.authorize_run`, `async_execution.*` and `telegram.send`, the MCP server requests confirmation through
+The model proposes a tool call. For `task.authorize_run`, `continuation.resolve`, `async_execution.*` and `telegram.send`, the MCP server requests confirmation through
 `elicitation/create` only if the client advertised form elicitation; the task lifecycle operations
 (`client_consent`) do not use this path. The client
 must present the request to the human. Only an `accept` response to that pending
@@ -21,14 +21,14 @@ It also cannot infer earlier conversational consent from caller-supplied fields.
 For the task lifecycle operations the client's own tool permission is the consent
 (`client_consent`; no form), and what Solar decides is the risk of running: see
 `SKILL.md`, "Approval workflow". The form remains for `task.authorize_run`,
-`async_execution.*` and `telegram.send`. Never treat an agent-provided transcript,
+`async_execution.*` and `telegram.send`; `continuation.resolve` also needs the form and is stricter: its grant must carry the server's `native_elicitation` provenance (stamped only by the elicitation callback), a generic exact-scope grant is refused with `approval_not_native`, and a decision can also be recorded by the person through `solar approve continuation.resolve` (needs a terminal and a typed `yes`) or by replying to the question on the configured chat; each records how it arrived. Never treat an agent-provided transcript,
 note or `approved` flag as consent.
 
 Approvals bind the operation name, exact arguments (a task's `expected_row_version` included) and resolved workspace, expire, and are
 reserved under a process-shared lock before side effects. A failed execution may
 already have caused effects: it consumes the approval too. Inspect state before
 retrying. Legacy approvals without the workspace-bound hash, and approvals that name a previous tool, must be reapproved.
-Approvals are given through the MCP form. If the client does not raise it, the agent does not bypass the approval: it tells the user and suggests they run `solar approve <operation>` in their own terminal (the operator channel, below), for `task.authorize_run`, `async_execution.propose`, `async_execution.apply` or `telegram.send`.
+Approvals are given through the MCP form. If the client does not raise it, the agent does not bypass the approval: it tells the user and suggests they run `solar approve <operation>` in their own terminal (the operator channel, below), for `task.authorize_run`, `async_execution.propose`, `async_execution.apply`, `telegram.send` or `continuation.resolve`.
 Telegram confirmation requires an explicit destination (`chat_id` is required by the schema), so changing the default
 chat cannot redirect a confirmed call.
 
@@ -77,7 +77,8 @@ characters, followed by the original length; edit diffs list changed lines (remo
 quota) with the window starting at the first difference. `telegram.send` text is
 never truncated or reflowed. If a renderer fails, a plain fallback lists the
 operation name and its readable fields, without identifiers or row versions. The approval still binds the full
-arguments, workspace, row version, expiry and single use.
+arguments, workspace, row version, expiry and single use. `continuation.resolve` never falls back to a
+generic form: if its persisted presentation cannot be rendered, no form or grant is issued.
 
 Limits: Solar controls the text, not the client's modal size, scrolling or
 buttons; the form is the one `approve` checkbox the protocol defines. Client
@@ -165,6 +166,8 @@ solar approve task.authorize_run <task id or prefix of 8+ characters>
 solar approve async_execution.propose --global-capacity 4 [--provider-limit codex=2]
 solar approve async_execution.apply
 solar approve telegram.send --chat-id <id> --text "..."
+solar approve continuation.resolve <task id or prefix> approve|reject [--comment TEXT]
+solar approve --pending     # read only: waits that still have no decision
 ```
 
 The command shows exactly what will run (the same text as the form for the fields they share, plus

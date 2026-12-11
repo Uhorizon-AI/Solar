@@ -50,6 +50,8 @@ import solar_runtime  # noqa: E402
 import mandates  # noqa: E402
 
 A0, A2, A3, A4 = "A0", "A2", "A3", "A4"
+# Stamped by the MCP server's own elicitation callback on the grant it issues; see mcp_approve.grant.
+NATIVE_PROVENANCE = "native_elicitation"
 
 
 @dataclass(frozen=True)
@@ -191,6 +193,10 @@ def preflight(tool: str, arguments: dict, registry: dict) -> Verdict:
             return Verdict(True, "client_consent", "The client's tool permission is the consent for "
                            "this local task operation.", A2, tool, checks)
         if not approval_id:
+            if spec.get("native_only"):
+                return Verdict(False, "approval_required",
+                               "This decision requires a client connection with native confirmation. "
+                               "No operator or generic host approval fallback is supported.", A2, tool, checks)
             what = ("This verb sends outside the machine"
                     if spec.get("external_communication") else "This verb mutates state")
             return Verdict(False, "approval_required",
@@ -224,6 +230,15 @@ def preflight(tool: str, arguments: dict, registry: dict) -> Verdict:
             return Verdict(False, "approval_scope_mismatch",
                            "That approval was granted for a different call. Approvals are "
                            "bound to one tool and one set of arguments.", A2, tool, checks)
+        if spec.get("native_only"):
+            # A generic exact-scope grant is not enough: only the server's own callback, after the
+            # client's native form was accepted, stamps this provenance. Nothing a caller sends does.
+            native = record.get("provenance") == NATIVE_PROVENANCE and record.get("tool") == tool
+            checks.append(dict(check="native_provenance", value=native))
+            if not native:
+                return Verdict(False, "approval_not_native",
+                               f"{tool} needs a grant issued after native confirmation of this exact "
+                               "call; a generic approval cannot decide it.", A2, tool, checks)
         return Verdict(True, "approval_ok", "Approval matches this exact call.",
                        A2, tool, checks)
 

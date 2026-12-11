@@ -1,0 +1,183 @@
+# Continuation: one task and a versioned human-decision wait
+
+Issue #209. A planet may need a human decision about one specific proposal before an
+already defined next step may run. A continuation records that wait, admits the step once
+and leaves task authorization where it was. It is opt-in: tasks without it behave and hash
+exactly as before.
+
+A task finishing does not accept a business deliverable, closing an attention item is not
+execution consent, and an approved decision is not `task.authorize_run`. Planets keep the
+business meaning (deliverables, tickets, priority policy, financial validation, attention).
+Solar imposes no project, delivery or ticket hierarchy: tasks are executions.
+
+## Order of events
+
+1. `continuation.prepare` stores ONE ordinary, non-recurring **draft** task and its wait in a
+   single transaction. It never queues, approves or runs anything.
+2. `continuation.resolve` records `approve` or `reject` for that exact proposal, after the
+   client's **native** confirmation. Dismissing the form leaves the wait unchanged; it is not a
+   rejection. A decision cannot be revised: to change the proposal, retire the old task and
+   prepare a new one with a new `step_id`.
+3. Only an approved decision lets the existing `task.approve` queue the task. Run
+   authorization (`task.authorize_run`), where the task needs it, stays a separate step.
+4. The normal supervisor (automatic claim) or a named claim admits that same task once.
+
+## Asking and answering: the continuity loop
+
+What the wait is for. An asynchronous planet task reaches a point it cannot pass without a person.
+It must be able to ask one specific question, end, and have the person's answer find that
+question later, with no chat open, so that the work continues from where it stopped. A yes/no
+button is one case of that. Free text is the normal case.
+
+1. **Ask.** `continuation.prepare` takes an optional `question` (one short text). Solar stores it
+   with the wait and, when a Telegram chat is configured, sends it there as a system notice (the
+   same kind as the "waiting for authorization" notice; it only ever goes to the configured chat).
+   It says which proposal it is about. Without a chat the wait is still valid and is answered
+   through another path. Sending is best-effort and never changes the wait.
+2. **Record what was sent.** Every message Solar sends about a wait is stored in
+   `continuation_messages` (direction, channel, conversation, Telegram message id, text, and the
+   proposal digest, task fingerprint and revision it referred to). The same text is appended to the
+   conversation log the router already uses for that chat, so the exchange reads as one conversation.
+   `telegram.send` also appends what it sends to that log.
+3. **Answer.** A reply that arrives through the gateway (n8n already authenticated the person and
+   the gateway checks its shared secret and the allow-listed chat) is matched to a question:
+   the message it replies to, or the only open question of that chat. Several open questions and
+   no reply target are never guessed: the person is asked to reply to the question's message.
+   No open question: the message goes to the router as before.
+   - A first word that is a clear yes (`yes`, `si`, `sí`, `approve`, `aprobar`) or a clear no (`no`,
+     `reject`, `rechazar`) records that decision and the rest of the text is kept as its comment, but only
+     when the message replies to the question's own message. Without a reply target nothing decides (a bare
+     "yes" may be meant for the router); the text is kept as a comment and the person is told to reply to the question. Weak words (`ok`, `vale`)
+     never decide.
+   - The notice shows the object, scope and effect of the proposal, so a yes is not given blind.
+   - A reply to a question that is no longer open (decided, expired) is answered as closed and decides nothing.
+   - A question whose Telegram message id could not be read is recorded but never matched: the notice result says `sent_unlinked`; decide it by another path.
+   - A redelivered message already recorded for the chat is answered as done, never passed on.
+   - Anything else is stored as a **comment** on the wait. The wait stays open and Solar says so.
+   - The decision uses the proposal digest, fingerprint and revision recorded with the question,
+     not the current ones: if the proposal changed since, the answer is refused and the person told.
+   - The request key is the Telegram message id, so a retried delivery is idempotent.
+4. **Continue.** The planet reads the decision and every comment from `view=continuation`
+   (comments carry their channel and time) and prepares the next step. Comments never approve,
+   queue or run anything.
+5. **Three ways to decide, one result.** Each writes the same decision and receipt and
+   records how it arrived in `via`: `native_form` (MCP form), `gateway_telegram` (step 3) and
+   `operator_cli` (`solar approve continuation.resolve`, which needs a real terminal and your
+   typed `yes`; `solar approve --pending` lists the waits that still have no decision). An agent can use none
+   of them: the MCP operation stays native-only, the gateway needs the n8n secret and an allow-listed chat,
+   and the terminal needs a controlling tty. The residual risk is the same as for every other approval
+   secret kept on the machine.
+
+## Occurrence key and preparation fingerprint
+
+The occurrence key is `(workspace id, physical planet path, work_ref, step_id)`.
+
+- The server derives the workspace id and canonical path from the runtime owner and the
+  planet's physical path (realpath aliases share one identity). The caller supplies only the
+  planet name, an opaque `work_ref` and the authored `step_id`. The pinned owner workspace
+  path is stored and compared as well: a rebind that preserves the workspace id does not
+  adopt earlier work. Moving or rebinding a workspace with pending continuations is unsupported.
+- `step_id` names the intended step, never a request attempt. Different retry identifiers with
+  the same key refer to one occurrence.
+- The preparation fingerprint `P` is the SHA-256 of the canonical JSON of the closed shape
+  `{version, task: {authored fields in stored spelling, title}, instructions,
+  proposal: {ref, digest, claim_before, escalation_ref}}`. The planet is identity, not
+  content. Generated ids, timestamps, approval metadata and execution fields are excluded.
+- An identical retry returns the original ids and changes nothing, also after the task
+  completed. The same key with a different `P` is `continuation_conflict`.
+- Tables: `continuations` (`UNIQUE(task_id)`, `UNIQUE(workspace_id, planet_path, work_ref,
+  step_id)`, task foreign key) and `continuation_receipts`. Schema v10 is additive and
+  backed up; v11 (the question and `continuation_messages`) is additive over it. Code that speaks an older
+  version refuses a newer base, so it cannot claim a pending continuation. Downgrading a SHA is not data rollback: restoring an older backup is a
+  separate recovery decision that may discard later writes.
+
+## Binding
+
+The task carries an optional `continuation_policy` (canonical JSON: `version`,
+`continuation_id`, `proposal_ref`, `proposal_digest`, optional `claim_before`,
+`escalation_ref`; no digest of its own task). It is a material key: absent means the legacy
+digest, present-but-empty or null is invalid. The task fingerprint stored in the row is the
+material digest of the prepared task and covers the policy.
+
+Membership is checked from both directions. A row still binds its task when the field is
+removed, and a field without its row is invalid. Neither half alone makes ordinary work.
+Material edits, a changed task kind (recurring, child, review, question, local executor,
+subtask policy, state home) or another policy invalidate the binding; reapproval alone cannot
+attach changed instructions to an old decision. Public edits that would change the kind are
+refused.
+
+Stable reasons: `continuation_waiting`, `continuation_rejected`, `continuation_expired`,
+`continuation_recovery_required`, `continuation_row_missing`, `continuation_policy_removed`,
+`continuation_policy_invalid`, `continuation_binding_diverged`,
+`continuation_fingerprint_diverged`, `continuation_task_kind_changed`,
+`continuation_identity_mismatch`, `continuation_not_approved`,
+`continuation_first_claim_missing`, `continuation_requires_claim`, `continuation_requires_approval`.
+Public setters cannot repoint the policy or change the task into an unsupported kind. Removing a
+policy leaves the durable association intact and invalid. Importing queued/active work with an
+invalid binding is refused before insertion; generic updates cannot queue or activate a member.
+
+## Decision authority and receipts
+
+`continuation.resolve` is A2 with `client_consent=false` and `native_only`: only a grant the
+server issued from an accepted native form for this exact operation and these exact arguments
+authorizes it. A generic exact-scope grant, a forged id or caller fields (actor, booleans) do
+not. It is not an operator-channel operation and has no generic fallback: without native
+elicitation the MCP call is refused. The same decision can be recorded by the person through two other paths
+(a reply on the configured chat, `solar approve continuation.resolve`), described under "Asking and answering".
+
+Trust boundary: "native" is a property of the server's own elicitation callback, recorded as a field
+of the grant file. Grant files live in a directory the same OS user can write, exactly like every
+other Solar approval, so a process running as that user with write access to it could mint one. The
+control separates the agent's tool surface from the human's form; it does not defend against code
+already running with the user's own file permissions. Binding the grants with a per-runtime secret is
+a possible later hardening and is not part of this change.
+
+The form text is built from one consistent, validated read snapshot (closed before the form): the outcome, proposal digest, task fingerprint and
+expected revision. Preflight and the final write transaction both check identity, revisions,
+binding, a pre-claim task state and the deadline; no transaction is open while a human decides.
+If the persisted presentation cannot be read, validated or rendered, no form or grant is issued
+(`continuation_confirmation_unavailable` / `continuation_confirmation_mismatch`), with no generic form fallback.
+
+The resolution and its receipt commit together. A receipt is identified by continuation,
+request key and canonical payload fingerprint. The recovery route after a lost response is
+read-only: `solar_search scope=tasks task_id=<id> view=continuation decision_key=<key>`.
+`unconfirmed` means no decision is recorded: a consumed grant is never evidence of a
+decision, and a new attempt needs a new explicit confirmation. The same key with another
+payload is `continuation_receipt_conflict`; once a decision is committed, new requests are
+`continuation_already_resolved`.
+
+## Claim cutoff and use-once admission
+
+Both claim paths (named and automatic) and the queue approval enforce binding, approved
+decision, unconsumed occurrence and deadline, and no other path can move a bound task to
+`active`. `claim_before` is compared as `now < claim_before` with a clock read inside the
+claim transaction immediately before consumption (not at the lock or the start of a scan). It
+limits the FIRST CLAIM only, not provider start, adoption or completion. Audit/wait-age timestamps
+use seconds; the claim deadline clock and durable first-claim timestamp retain microseconds.
+
+The first claim writes a durable marker in the same transaction as the move to `active`. After
+it the decision and admission terms are immutable (receipts stay readable) and no second claim
+is admitted: a release to `queued`, an error followed by `task.requeue` or a decision replay
+leaves the task `continuation_recovery_required`. Adoption of the SAME admitted execution (a
+new token) keeps working; adoption, import and the executor validate both halves of the
+membership and the marker, and cannot manufacture a first admission. These failures use
+`ContinuationInvariantBroken`, outside the review-input recovery hierarchy: the task is not
+reprepared and its approval fields are untouched; it stays non-executable pending explicit
+recovery (verify prior effects, retire the task, prepare a new `step_id`). Archiving or
+returning the old task to draft does not free the key or reset the marker.
+
+This is an admission constraint, not a promise of revocation before every provider attempt, nor
+of exactly-once business effects. A queued task that is expired, consumed or invalid holds no
+capacity or drain priority.
+
+## Read surfaces and ownership
+
+`solar_search ... view=continuation` and the `continuation` block of `detail` and `status`
+show the condition (`waiting`, `approved`, `rejected`, `expired`, `consumed`,
+`recovery_required`, `invalid`), a stable reason, the exact proposal and task references, the
+next owner and the wait age. `escalation_ref` is an opaque reference to the planet's attention
+item: Solar does not sync, close, migrate or notify it. Without an adapter attention is passive
+visibility, and closing or reading an attention item never approves anything.
+
+Out of scope: data signals, adapters, dependency engines, adaptive scheduling, recurring
+continuations, per-sender identity (the chat is the boundary: use a private chat), other notification channels, project management.

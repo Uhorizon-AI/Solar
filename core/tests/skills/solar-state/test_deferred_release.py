@@ -94,6 +94,9 @@ def test_queued_recurrence_cannot_claim_itself_before_ending_is_released(store):
 
 
 def v6(store):
+    store.conn.execute("DROP TABLE continuation_messages")
+    store.conn.execute("DROP TABLE continuation_receipts")
+    store.conn.execute("DROP TABLE continuations")
     store.conn.execute("DROP TABLE token_observations")
     store.conn.execute("DROP TABLE token_attempts")
     store.conn.execute("ALTER TABLE execution_reservations DROP COLUMN execution_id")

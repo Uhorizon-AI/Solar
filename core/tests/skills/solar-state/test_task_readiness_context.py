@@ -190,9 +190,12 @@ def test_v9_migration_adds_error_recovery_without_changing_tasks(ready):
         task = queued(store)
         before = store.task_get(task)
         store.conn.execute("DELETE FROM transitions WHERE from_status='error' AND to_status='draft'")
+        store.conn.execute("DROP TABLE continuation_messages")
+        store.conn.execute("DROP TABLE continuation_receipts")
+        store.conn.execute("DROP TABLE continuations")
         store.conn.execute("PRAGMA user_version=8")
     with solar_state.cutover(ready) as cut:
-        assert cut.upgrade_schema()["to_version"] == 9
+        assert cut.upgrade_schema()["to_version"] == 11
     with solar_state.session() as store:
         assert store.task_get(task) == before
         assert store.conn.execute("SELECT 1 FROM transitions WHERE from_status='error' AND to_status='draft'").fetchone()
