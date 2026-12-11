@@ -87,7 +87,7 @@ COPY = {
         send_head="Send Telegram message", send_effect="sends the message below outside this machine; it cannot be recalled.",
         parse_mode="interpreted as {mode}",
         continuation_head="Record a decision about a prepared proposal", continuation_planet="Planet",
-        continuation_object="Object", continuation_work="Work / step", continuation_outcome="Decision", continuation_proposal="Proposal",
+        continuation_object="Object", continuation_scope="Scope", continuation_task_effect="Task effect", continuation_work="Work / step", continuation_outcome="Decision", continuation_proposal="Proposal",
         continuation_digest="Proposal digest", continuation_fingerprint="Task fingerprint",
         continuation_revision="Expected revision", continuation_deadline="First claim before",
         continuation_approve_word="APPROVE", continuation_reject_word="REJECT",
@@ -165,7 +165,7 @@ COPY = {
         send_head="Enviar mensaje de Telegram", send_effect="envía el mensaje de abajo fuera de esta máquina; no se puede retirar.",
         parse_mode="interpretado como {mode}",
         continuation_head="Registrar una decisión sobre una propuesta preparada", continuation_planet="Planeta",
-        continuation_object="Objeto", continuation_work="Trabajo / paso", continuation_outcome="Decisión", continuation_proposal="Propuesta",
+        continuation_object="Objeto", continuation_scope="Alcance", continuation_task_effect="Efecto de la tarea", continuation_work="Trabajo / paso", continuation_outcome="Decisión", continuation_proposal="Propuesta",
         continuation_digest="Digest de la propuesta", continuation_fingerprint="Huella de la tarea",
         continuation_revision="Revisión esperada", continuation_deadline="Primer claim antes de",
         continuation_approve_word="APROBAR", continuation_reject_word="RECHAZAR",
@@ -845,6 +845,13 @@ def _generic(copy, name, args):
     return _head(copy, copy["generic_head"], rows, [])
 
 
+def _task_instructions(task) -> str:
+    """The stored instructions of a prepared task: its body without the generated title heading."""
+    body = str(task.get("body") or "").strip()
+    title = f"# {task['title']}"
+    return body[len(title):].strip() if body.startswith(title) else body
+
+
 def _continuation_resolve(copy, args):
     """Built from what is stored, never from caller prose: the outcome, the exact proposal digest, the
     task fingerprint and the expected revision are the ones the decision will be bound to."""
@@ -873,6 +880,9 @@ def _continuation_resolve(copy, args):
             (copy["continuation_revision"], str(args["expected_revision"])),
             (copy["continuation_deadline"], _line(wait["claim_before"]) if wait["claim_before"] else None),
             (copy["continuation_object"], _line(task["object"], _VALUE)),
+            (copy["continuation_scope"], _line(values.get("scope"), _VALUE)),
+            (copy["continuation_task_effect"], _line(values.get("effect"), _VALUE)),
+            (copy["instructions"], _excerpt(copy, _task_instructions(task))),
             (copy["effect"], copy["continuation_approve_effect" if approve else "continuation_reject_effect"])]
     notes = []
     if (args["proposal_digest"] != wait["proposal_digest"] or args["task_fingerprint"] != wait["task_fingerprint"]
@@ -889,39 +899,34 @@ RENDERERS = {"continuation.prepare": lambda copy, args: _generic(copy, "continua
              "telegram.send": _telegram}
 
 
-def _render(name: str, arguments: dict, *, seconds: int, lang: str | None = None) -> tuple[str, str]:
-    """(message, localized checkbox title) for one validated operation."""
-    lang = lang or language()
-    copy = dict(COPY[lang], lang=lang)
-    try:
-        body = RENDERERS[name](copy, arguments) if name in RENDERERS else _generic(copy, name, arguments)
-    except OperationError:
-        if name == "continuation.resolve":
-            raise
-        body = _generic(copy, name, arguments)
-    except Exception:  # noqa: BLE001 - never block the prompt; fall back to the plain argument list
-        if name == "continuation.resolve":
-            raise OperationError("continuation_confirmation_unavailable",
-                                 "The exact decision form could not be rendered; no form was issued.") from None
-        body = _generic(copy, name, arguments)
-    title = copy["approve_title"]
-    if name == "continuation.resolve" and "outcome" in arguments:
-        # The checkbox confirms the displayed outcome, not a generic action.
-        title = copy["continuation_checkbox_approve" if arguments["outcome"] == "approve"
-                     else "continuation_checkbox_reject"]
-    return body + "\n\n" + copy["footer"].format(seconds=seconds), title
-
-
-
 def render(name: str, arguments: dict, *, seconds: int, lang: str | None = None) -> tuple[str, str]:
-    """Continuation confirmation fails closed across every presentation stage, including language,
-    checkbox and footer. Other operations retain their existing rendering behavior."""
-    if name != "continuation.resolve":
-        return _render(name, arguments, seconds=seconds, lang=lang)
+    """(message, localized checkbox title) for one validated operation. The continuation decision fails
+    closed at every stage (renderer, language, checkbox, footer); other operations fall back to the plain
+    argument list when their renderer fails."""
+    decision = name == "continuation.resolve"
     try:
-        return _render(name, arguments, seconds=seconds, lang=lang)
+        lang = lang or language()
+        copy = dict(COPY[lang], lang=lang)
+        try:
+            body = RENDERERS[name](copy, arguments) if name in RENDERERS else _generic(copy, name, arguments)
+        except OperationError:
+            if decision:
+                raise
+            body = _generic(copy, name, arguments)
+        except Exception:  # noqa: BLE001 - never block the prompt; fall back to the plain argument list
+            if decision:
+                raise
+            body = _generic(copy, name, arguments)
+        title = copy["approve_title"]
+        if decision and "outcome" in arguments:
+            # The checkbox confirms the displayed outcome, not a generic action.
+            title = copy["continuation_checkbox_approve" if arguments["outcome"] == "approve"
+                         else "continuation_checkbox_reject"]
+        return body + "\n\n" + copy["footer"].format(seconds=seconds), title
     except OperationError:
         raise
     except Exception:
+        if not decision:
+            raise
         raise OperationError("continuation_confirmation_unavailable",
                              "The exact decision form could not be rendered; no form was issued.") from None

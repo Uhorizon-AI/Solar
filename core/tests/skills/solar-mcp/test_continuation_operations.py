@@ -397,3 +397,26 @@ def test_confirmation_read_transaction_ends_before_human_interaction(env):
         snapshot = store.continuation_confirmation_snapshot(args)
         assert snapshot["task"]["id"] == task_id
         assert not store.conn.in_transaction
+
+
+def test_the_decision_form_shows_what_the_task_would_do(env):
+    task_id = prepare()["task_id"]
+    text, _ = approval_text.render("continuation.resolve", resolve_args(task_id), seconds=120, lang="en")
+    for expected in ("Scope: workspace", "Task effect: one file", "Instructions: Write the weekly report."):
+        assert expected in text
+    text, _ = approval_text.render("continuation.resolve", resolve_args(task_id), seconds=120, lang="es")
+    assert "Alcance: workspace" in text and "Efecto de la tarea: one file" in text
+    assert "Instrucciones: Write the weekly report." in text
+
+
+def test_a_pre_confirmation_failure_of_any_confirmed_operation_is_reported_not_raised(env, monkeypatch):
+    """The confirm step now runs inside the error handler for every A2 operation that asks for a form."""
+    def refuse(name, arguments, request_id):
+        raise operations.OperationError("form_unavailable", "no form could be built")
+
+    reply = mcp_server.handle(dict(jsonrpc="2.0", id=7, method="tools/call", params=dict(
+        name="solar_execute", arguments=dict(operation="telegram.send", arguments=dict(
+            text="hello", chat_id="42")))), refuse)
+    payload = json.loads(reply["result"]["content"][0]["text"])
+    assert reply["result"]["isError"] and payload["code"] == "form_unavailable"
+    assert not mcp_approve.listing()
