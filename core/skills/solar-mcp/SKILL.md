@@ -77,8 +77,8 @@ running as they did.
    operation for confirmation, creates the approval and executes internally. Do not ask the user to
    create or copy an identifier, and do not ask for conversational confirmation right before that prompt.
 4. Never manufacture consent with `approved=true`, an agent-authored note or a shell grant. `continuation.resolve`
-   is the exception to every fallback below: it requires native elicitation and has no operator or generic host
-   path. If the client lacks elicitation for step 3, report the integration limitation and use a trusted operator/host
+   through MCP requires native elicitation (no generic host grant); its other human paths are a reply on the
+   configured chat and `solar approve continuation.resolve`. If the client lacks elicitation for step 3, report the integration limitation and use a trusted operator/host
    approval path. Never bypass the gate. Suggest that the user run `solar approve <operation>` in their own
    terminal (see `references/approvals.md`) only for its listed operations; never run it or ask for its output.
 5. Report success only from the execution result. On uncertain failure, check the resulting state before

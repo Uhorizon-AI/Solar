@@ -344,7 +344,7 @@ def _downgrade(runtime: Path, to: int) -> None:
     `queued -> draft` row the v5 migration inserted). Older bases are modelled with _v1_base."""
     assert to in (4, 5), "model older bases with _v1_base or a real dump"
     conn = sqlite3.connect(st.db_path(runtime))
-    for table in ("continuation_receipts", "continuations", "token_observations", "token_attempts", "execution_lifecycle", "execution_groups", "execution_cleanup_holds", *V6_TABLES):
+    for table in ("continuation_messages", "continuation_receipts", "continuations", "token_observations", "token_attempts", "execution_lifecycle", "execution_groups", "execution_cleanup_holds", *V6_TABLES):
         conn.execute(f"DROP TABLE {table}")
     if to == 4:
         conn.execute("DELETE FROM transitions WHERE from_status = 'queued' AND to_status = 'draft'")
@@ -1176,7 +1176,7 @@ def test_every_supported_source_version_reaches_the_reservations_schema(runtime,
     expected = _base_at(runtime, source)
     result = cut.migrate(runtime, lister=quiet)
     assert result["already"] is True
-    assert _schema(runtime)[0] == st.SCHEMA_VERSION == 10
+    assert _schema(runtime)[0] == st.SCHEMA_VERSION == 11
     assert _counts(runtime) == expected                              # tasks, links, audit, events kept
     assert _policy(runtime) == INITIAL_POLICY                        # capacity 1, nothing reserved
     conn = sqlite3.connect(st.db_path(runtime))

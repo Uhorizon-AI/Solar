@@ -108,6 +108,11 @@ resp="$(curl -fsS -X POST "$api_url" "${curl_args[@]}")"
 
 if [[ "$resp" == *'"ok":true'* ]]; then
   echo "OK: message sent to Telegram chat ${TELEGRAM_CHAT_ID}."
+  # Opt-in: a caller that must link a later reply to this message asks for its Telegram id.
+  if [[ "${SOLAR_TELEGRAM_PRINT_MESSAGE_ID:-}" == "1" ]]; then
+    message_id="$(printf '%s' "$resp" | sed -nE 's/.*"message_id":([0-9]+).*/\1/p' | head -n1)"
+    [[ -n "$message_id" ]] && echo "MESSAGE_ID: ${message_id}"
+  fi
   exit 0
 fi
 

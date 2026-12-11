@@ -366,6 +366,29 @@ MIGRATIONS += ("""
     )
 """,)
 
+# v11: the question a wait asks and everything exchanged about it. Additive over v10, which was already
+# installed once: nothing of v10 is rewritten.
+MIGRATIONS += ("""
+    ALTER TABLE continuations ADD COLUMN question TEXT;
+    CREATE TABLE continuation_messages (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        continuation_id TEXT NOT NULL REFERENCES continuations(id),
+        direction TEXT NOT NULL CHECK (direction IN ('out', 'in')),
+        kind TEXT NOT NULL CHECK (kind IN ('question', 'comment', 'decision')),
+        channel TEXT NOT NULL,
+        conversation TEXT NOT NULL,
+        message_ref TEXT,
+        proposal_digest TEXT,
+        task_fingerprint TEXT,
+        revision INTEGER,
+        text TEXT NOT NULL,
+        recorded_at TEXT NOT NULL
+    );
+    CREATE UNIQUE INDEX continuation_messages_ref ON continuation_messages
+        (continuation_id, direction, channel, conversation, message_ref) WHERE message_ref IS NOT NULL;
+    CREATE INDEX continuation_messages_chat ON continuation_messages (channel, conversation, direction, id)
+""",)
+
 SCHEMA_VERSION = len(MIGRATIONS)
 
 
@@ -2858,20 +2881,37 @@ def parse_continuation_policy(raw: Any) -> dict:
     return out
 
 
+CONTINUATION_QUESTION_MAX = 1000
+_CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f]")
+
+
+def continuation_question(raw: Optional[str]) -> Optional[str]:
+    """The question a wait asks: one short plain text (newlines allowed), or None."""
+    if raw is None:
+        return None
+    if not isinstance(raw, str) or not raw.strip() or len(raw) > CONTINUATION_QUESTION_MAX or _CONTROL.search(raw):
+        raise ContinuationError("continuation_invalid",
+                                f"question must be plain text of 1 to {CONTINUATION_QUESTION_MAX} characters")
+    return raw.strip()
+
+
 def continuation_prep_input(fields: dict, title: str, instructions: str, proposal_ref: str,
                             proposal_digest: str, claim_before: Optional[str],
-                            escalation_ref: Optional[str]) -> dict:
+                            escalation_ref: Optional[str], question: Optional[str] = None) -> dict:
     """The closed input of the preparation fingerprint P: the authored task fields in their stored
     spelling, the instruction definition and the immutable wait configuration. No generated id,
     timestamp, approval metadata or mutable execution field can be part of it."""
     # The planet is identity (part of the occurrence key), not content: an alias of the same physical
     # planet must retry to the same pair.
     authored = {key: value for key, value in fields.items() if key != "planet"}
-    return dict(version=CONTINUATION_VERSION,
+    prep = dict(version=CONTINUATION_VERSION,
                 task=dict(sorted(dict(authored, title=json.dumps(title, ensure_ascii=False)).items())),
                 instructions=instructions.rstrip(),
                 proposal=dict(ref=proposal_ref, digest=proposal_digest, claim_before=claim_before,
                               escalation_ref=escalation_ref))
+    if question is not None:          # absent for every wait prepared without one: their P is unchanged
+        prep["question"] = question
+    return prep
 
 
 def continuation_prep_fingerprint(prep_input: dict) -> str:
@@ -3049,6 +3089,22 @@ def _continuation_ids(conn, row, *, created: bool) -> dict:
                 state=row["state"], revision=row["revision"])
 
 
+def _continuation_message_row(conn, row, direction: str, kind: str, message: dict, *,
+                              revision=None, digest=None, fingerprint=None) -> bool:
+    """One exchanged message of a wait. A native message id seen twice is stored once (True when new)."""
+    text = str(message.get("text") or "").strip()
+    if not text:
+        raise ContinuationError("continuation_invalid", "a recorded message has text")
+    placed = conn.execute(
+        "INSERT OR IGNORE INTO continuation_messages (continuation_id, direction, kind, channel, conversation, "
+        "message_ref, proposal_digest, task_fingerprint, revision, text, recorded_at) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        (row["id"], direction, kind, str(message["channel"]), str(message["conversation"]),
+         str(message["message_ref"]) if message.get("message_ref") else None, digest, fingerprint, revision,
+         text[:4000], _now()))
+    return placed.rowcount == 1
+
+
 class _ContinuationMixin:
     """The continuation API of `Session`. One connection; each write is one transaction."""
 
@@ -3062,7 +3118,7 @@ class _ContinuationMixin:
     def continuation_prepare(self, *, planet: str, work_ref: str, step_id: str, title: str,
                              instructions: str, fields: dict, proposal_ref: str, proposal_digest: str,
                              claim_before: Optional[str] = None, escalation_ref: Optional[str] = None,
-                             actor: Optional[str] = None) -> dict:
+                             question: Optional[str] = None, actor: Optional[str] = None) -> dict:
         """Prepare the draft task and its wait together, in ONE transaction, or return the pair a
         previous identical preparation made (changing nothing). Same occurrence key with another
         fingerprint is a conflict. Nothing here queues, approves or runs anything."""
@@ -3085,8 +3141,9 @@ class _ContinuationMixin:
         except FormatError as exc:
             raise ContinuationError("continuation_invalid", str(exc)) from None
         claim_before = wait.get("claim_before")
+        question = continuation_question(question)
         prep = continuation_prep_fingerprint(continuation_prep_input(
-            fields, title, instructions, proposal_ref, proposal_digest, claim_before, escalation_ref))
+            fields, title, instructions, proposal_ref, proposal_digest, claim_before, escalation_ref, question))
         with _transaction(self.conn) as conn:
             found = conn.execute(
                 "SELECT * FROM continuations WHERE workspace_id = ? AND planet_path = ? "
@@ -3141,10 +3198,11 @@ class _ContinuationMixin:
             conn.execute(
                 "INSERT INTO continuations (id, task_id, workspace_id, workspace_path, planet_path, "
                 "work_ref, step_id, prep_fingerprint, task_fingerprint, proposal_ref, proposal_digest, "
-                "claim_before, escalation_ref, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "claim_before, escalation_ref, question, created_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (continuation_id, task_id, identity["workspace_id"], identity["workspace_path"],
                  identity["planet_path"], work_ref, step_id, prep, fingerprint, proposal_ref,
-                 proposal_digest, claim_before, escalation_ref, _now()))
+                 proposal_digest, claim_before, escalation_ref, question, _now()))
             _fault("after_binding")
             _audit(conn, "continuation_prepared", task_id=task_id, continuation_id=continuation_id,
                    work_ref=work_ref, step_id=step_id, actor=actor)
@@ -3234,7 +3292,8 @@ class _ContinuationMixin:
             self.conn.execute("ROLLBACK")
 
     def continuation_resolve(self, arguments: dict, *, actor: Optional[str] = None,
-                             channel: Optional[str] = None) -> dict:
+                             channel: Optional[str] = None, via: str = "native_form",
+                             comment: Optional[str] = None, message: Optional[dict] = None) -> dict:
         """Record approve or reject for the exact prepared proposal, with its receipt, in one
         transaction. The caller already obtained native confirmation; nothing here prompts."""
         with _transaction(self.conn) as conn:
@@ -3256,18 +3315,105 @@ class _ContinuationMixin:
                            proposal_ref=row["proposal_ref"], proposal_digest=row["proposal_digest"],
                            task_fingerprint=row["task_fingerprint"], payload_fingerprint=payload,
                            revision_before=row["revision"], revision_after=row["revision"] + 1,
-                           recorded_at=moment)
+                           recorded_at=moment, via=via)
+            if comment:
+                receipt["comment"] = comment[:CONTINUATION_QUESTION_MAX]
             changed = conn.execute("UPDATE continuations SET state = ?, resolved_at = ?, revision = revision + 1 "
                                    "WHERE id = ? AND state = 'waiting'", (state, moment, row["id"]))
             if changed.rowcount != 1:
                 raise ContinuationError("continuation_already_resolved")
             _fault("after_resolution")
+            if message:
+                _continuation_message_row(conn, row, "in", "decision", message,
+                                          revision=arguments["expected_revision"],
+                                          digest=arguments["proposal_digest"],
+                                          fingerprint=arguments["task_fingerprint"])
             conn.execute("INSERT INTO continuation_receipts (continuation_id, request_key, payload_fingerprint, "
                          "outcome, recorded_at, receipt) VALUES (?, ?, ?, ?, ?, ?)",
                          (row["id"], arguments["request_key"], payload, outcome, moment, json.dumps(receipt, sort_keys=True)))
             _audit(conn, "continuation_resolved", task_id=row["task_id"], continuation_id=row["id"],
-                   outcome=outcome, actor=actor, channel=channel, request_key=arguments["request_key"])
+                   outcome=outcome, actor=actor, channel=channel, via=via, request_key=arguments["request_key"])
         return dict(receipt, request_key=arguments["request_key"])
+
+    def continuation_record_question(self, task_id: str, *, channel: str, conversation: str,
+                                     message_ref: Optional[str], text: str) -> bool:
+        """Record that the question of a wait was sent, with the proposal digest, task fingerprint and
+        revision it referred to: an answer is bound to those, not to whatever the wait is by then."""
+        with _transaction(self.conn) as conn:
+            row = conn.execute("SELECT * FROM continuations WHERE task_id = ?", (task_id,)).fetchone()
+            if row is None:
+                raise ContinuationError("continuation_not_found", "no continuation is bound to that task")
+            return _continuation_message_row(
+                conn, row, "out", "question",
+                dict(channel=channel, conversation=conversation, message_ref=message_ref, text=text),
+                revision=row["revision"], digest=row["proposal_digest"], fingerprint=row["task_fingerprint"])
+
+    def continuation_open_questions(self, channel: str, conversation: str) -> list[dict]:
+        """Waits in this conversation that were asked and have no decision yet, newest question first.
+        A wait whose task already left the pre-claim states, or whose deadline passed, is not open."""
+        found = []
+        rows = self.conn.execute(
+            "SELECT m.* FROM continuation_messages m WHERE m.channel = ? AND m.conversation = ? "
+            "AND m.direction = 'out' AND m.kind = 'question' ORDER BY m.id DESC", (channel, conversation)).fetchall()
+        seen = set()
+        for message in rows:
+            if message["continuation_id"] in seen:
+                continue
+            seen.add(message["continuation_id"])
+            wait = self.conn.execute("SELECT * FROM continuations WHERE id = ?",
+                                     (message["continuation_id"],)).fetchone()
+            task = self.conn.execute("SELECT status, title FROM tasks WHERE id = ?",
+                                     (wait["task_id"],)).fetchone() if wait else None
+            if (wait is None or task is None or wait["state"] != "waiting" or wait["first_claim_at"]
+                    or task["status"] not in _CONTINUATION_PRE_CLAIM or _continuation_expired(wait)):
+                continue
+            found.append(dict(task_id=wait["task_id"], continuation_id=wait["id"], title=task["title"],
+                              message_ref=message["message_ref"], proposal_digest=message["proposal_digest"],
+                              task_fingerprint=message["task_fingerprint"], revision=message["revision"],
+                              proposal_ref=wait["proposal_ref"], question=wait["question"]))
+        return found
+
+    def continuation_comment(self, task_id: str, *, channel: str, conversation: str,
+                             message_ref: Optional[str], text: str) -> dict:
+        """Keep free text an answer carried that did not decide anything. The wait stays open; a comment
+        never approves, queues or runs. Only a wait with no decision takes comments."""
+        with _transaction(self.conn) as conn:
+            row = conn.execute("SELECT * FROM continuations WHERE task_id = ?", (task_id,)).fetchone()
+            if row is None:
+                raise ContinuationError("continuation_not_found", "no continuation is bound to that task")
+            if row["state"] != "waiting":
+                raise ContinuationError("continuation_already_resolved",
+                                        "a decision is already recorded; a comment can no longer be added")
+            new = _continuation_message_row(
+                conn, row, "in", "comment",
+                dict(channel=channel, conversation=conversation, message_ref=message_ref, text=text),
+                revision=row["revision"], digest=row["proposal_digest"], fingerprint=row["task_fingerprint"])
+            if new:
+                _audit(conn, "continuation_commented", task_id=task_id, continuation_id=row["id"], channel=channel)
+            return dict(recorded=new, task_id=task_id, continuation_id=row["id"])
+
+    def continuation_pending(self) -> list[dict]:
+        """Every wait that still has no decision and can still be decided, oldest first: what
+        `solar approve --pending` shows."""
+        out = []
+        for wait in self.conn.execute("SELECT * FROM continuations WHERE state = 'waiting' "
+                                      "AND first_claim_at IS NULL ORDER BY created_at, rowid").fetchall():
+            task = self.conn.execute("SELECT status, title FROM tasks WHERE id = ?", (wait["task_id"],)).fetchone()
+            if task is None or task["status"] not in _CONTINUATION_PRE_CLAIM or _continuation_expired(wait):
+                continue
+            out.append(dict(task_id=wait["task_id"], title=task["title"], work_ref=wait["work_ref"],
+                            step_id=wait["step_id"], proposal_ref=wait["proposal_ref"],
+                            question=wait["question"], created_at=wait["created_at"],
+                            claim_before=wait["claim_before"], revision=wait["revision"],
+                            proposal_digest=wait["proposal_digest"], task_fingerprint=wait["task_fingerprint"]))
+        return out
+
+    def continuation_comments(self, continuation_id: str, limit: int = 20) -> list[dict]:
+        rows = self.conn.execute(
+            "SELECT channel, message_ref, text, recorded_at FROM continuation_messages WHERE continuation_id = ? "
+            "AND direction = 'in' AND kind = 'comment' ORDER BY id DESC LIMIT ?", (continuation_id, limit)).fetchall()
+        return [dict(channel=r["channel"], message_ref=r["message_ref"], text=r["text"][:CONTINUATION_QUESTION_MAX],
+                     recorded_at=r["recorded_at"]) for r in reversed(rows)]
 
     def continuation_view(self, task_id: str) -> Optional[dict]:
         """What a reader sees: the condition, a stable reason, exact refs, the next owner and how
@@ -3308,6 +3454,7 @@ class _ContinuationMixin:
                     claim_before=row["claim_before"], escalation_ref=row["escalation_ref"],
                     work_ref=row["work_ref"], step_id=row["step_id"], first_claim_at=row["first_claim_at"],
                     decision_request_key=receipt["request_key"] if receipt else None,
+                    question=row["question"], comments=self.continuation_comments(row["id"]),
                     attention="passive: an attention item is a planet reference; Solar does not notify, "
                               "sync or close it, and closing it never approves anything")
 

@@ -22,6 +22,45 @@ Solar imposes no project, delivery or ticket hierarchy: tasks are executions.
    authorization (`task.authorize_run`), where the task needs it, stays a separate step.
 4. The normal supervisor (automatic claim) or a named claim admits that same task once.
 
+## Asking and answering: the continuity loop
+
+What the wait is for. An asynchronous planet task reaches a point it cannot pass without a person.
+It must be able to ask one specific question, end, and have the person's answer find that
+question later, with no chat open, so that the work continues from where it stopped. A yes/no
+button is one case of that. Free text is the normal case.
+
+1. **Ask.** `continuation.prepare` takes an optional `question` (one short text). Solar stores it
+   with the wait and, when a Telegram chat is configured, sends it there as a system notice (the
+   same kind as the "waiting for authorization" notice; it only ever goes to the configured chat).
+   It says which proposal it is about. Without a chat the wait is still valid and is answered
+   through another path. Sending is best-effort and never changes the wait.
+2. **Record what was sent.** Every message Solar sends about a wait is stored in
+   `continuation_messages` (direction, channel, conversation, Telegram message id, text, and the
+   proposal digest, task fingerprint and revision it referred to). The same text is appended to the
+   conversation log the router already uses for that chat, so the exchange reads as one conversation.
+   `telegram.send` also appends what it sends to that log.
+3. **Answer.** A reply that arrives through the gateway (n8n already authenticated the person and
+   the gateway checks its shared secret and the allow-listed chat) is matched to a question:
+   the message it replies to, or the only open question of that chat. Several open questions and
+   no reply target are never guessed: the person is asked to reply to the question's message.
+   No open question: the message goes to the router as before.
+   - A first word that is a clear yes (`yes`, `si`, `sí`, `ok`, `approve`, `aprobar`) or a clear
+     no (`no`, `reject`, `rechazar`) records that decision, and the rest of the text is kept as its comment.
+   - Anything else is stored as a **comment** on the wait. The wait stays open and Solar says so.
+   - The decision uses the proposal digest, fingerprint and revision recorded with the question,
+     not the current ones: if the proposal changed since, the answer is refused and the person told.
+   - The request key is the Telegram message id, so a retried delivery is idempotent.
+4. **Continue.** The planet reads the decision and every comment from `view=continuation`
+   (comments carry their channel and time) and prepares the next step. Comments never approve,
+   queue or run anything.
+5. **Three ways to decide, one result.** Each writes the same decision and receipt and
+   records how it arrived in `via`: `native_form` (MCP form), `gateway_telegram` (step 3) and
+   `operator_cli` (`solar approve continuation.resolve`, which needs a real terminal and your
+   typed `yes`; `solar approve --pending` lists the waits that still have no decision). An agent can use none
+   of them: the MCP operation stays native-only, the gateway needs the n8n secret and an allow-listed chat,
+   and the terminal needs a controlling tty. The residual risk is the same as for every other approval
+   secret kept on the machine.
+
 ## Occurrence key and preparation fingerprint
 
 The occurrence key is `(workspace id, physical planet path, work_ref, step_id)`.

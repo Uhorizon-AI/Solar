@@ -868,13 +868,20 @@ def _do_continuation_prepare(arguments: dict) -> dict:
                 title=arguments["title"], instructions=arguments["instructions"], fields=fields,
                 proposal_ref=arguments["proposal_ref"], proposal_digest=arguments["proposal_digest"],
                 claim_before=arguments.get("claim_before"), escalation_ref=arguments.get("escalation_ref"),
-                actor=_actor("continuation.prepare"))
+                question=arguments.get("question"), actor=_actor("continuation.prepare"))
     except solar_state.ContinuationError as exc:
         raise _continuation_refusal(exc) from None
-    return dict(prepared, queued=False, activated=False,
-                id=prepared["task_id"],
-                next="Wait for the human decision: continuation.resolve asks for native confirmation. Only an "
-                     "approved decision lets task.approve queue this task; the decision never queues or runs it.")
+    result = dict(prepared, queued=False, activated=False, id=prepared["task_id"],
+                  next="Wait for the human decision: it can be recorded through the native form "
+                       "(continuation.resolve), by replying to the question on Telegram, or with `solar approve` "
+                       "in a terminal. Only an approved decision lets task.approve queue this task; the decision "
+                       "never queues or runs it.")
+    if arguments.get("question") and prepared["state"] == "waiting":
+        import approval_text
+        import continuation_notice
+
+        result["notice"] = continuation_notice.send_question(prepared["task_id"], lang=approval_text.language())
+    return result
 
 
 def _pre_continuation_resolve(arguments: dict) -> None:
@@ -894,7 +901,8 @@ def _do_continuation_resolve(arguments: dict) -> dict:
 
     try:
         with solar_state.session() as store:
-            receipt = store.continuation_resolve(arguments, actor=_actor("continuation.resolve"), channel="mcp")
+            receipt = store.continuation_resolve(arguments, actor=_actor("continuation.resolve"), channel="mcp",
+                                                 via="native_form")
     except solar_state.ContinuationError as exc:
         raise _continuation_refusal(exc, arguments["request_key"], arguments["task_id"]) from None
     return dict(resolved=True, receipt=receipt, queued=False, activated=False,
@@ -1083,7 +1091,21 @@ def _do_telegram_send(arguments: dict, *, channel: str = "mcp", tty: str | None 
     if proc.returncode != 0:
         raise RuntimeError((proc.stderr or proc.stdout or "send failed").strip()[:500])
     _audit_send(chat_id, str(arguments["text"]), channel, tty, user)
+    _log_sent(chat_id, str(arguments["text"]))
     return dict(sent=True, chat_id=chat_id, output=(proc.stdout or "").strip()[:500])
+
+
+def _log_sent(chat_id: str, text: str) -> None:
+    """What Solar sent to a chat joins the conversation the router reads for that chat. Best effort."""
+    try:
+        router = str(_SKILLS / "solar-router" / "scripts")
+        if router not in sys.path:
+            sys.path.insert(0, router)
+        import conversation_log
+
+        conversation_log.append("telegram", chat_id, "assistant", text)
+    except Exception:  # noqa: BLE001 - the message is already out
+        pass
 
 
 def _audit_send(chat_id: str, text: str, channel: str, tty: str | None, user: str | None) -> None:
@@ -1390,7 +1412,11 @@ OPERATIONS: dict[str, Operation] = {op.name: op for op in (
                                                "completion."},
                   escalation_ref=_REF, object=LINE(500), scope=LINE(500), effect=LINE(500), priority=_PRIORITY,
                   provider=SLUG, agent=SLUG, responsibility=SLUG, notify_when=_NOTIFY_WHEN,
-                  access_policy=_ACCESS),
+                  access_policy=_ACCESS,
+                  question={"type": "string", "minLength": 1, "maxLength": 1000,
+                            "description": "Optional question for the person, plain text. Solar sends it to the "
+                                           "configured Telegram chat and records it; the answer (yes or no, with an "
+                                           "optional comment, or a plain comment) comes back through the wait."}),
              required=("title", "instructions", "planet", "work_ref", "step_id", "proposal_ref", "proposal_digest",
                        "object", "scope", "effect")),
         errors=("continuation_conflict", "continuation_invalid", "continuation_planet_unknown",
@@ -1420,7 +1446,7 @@ OPERATIONS: dict[str, Operation] = {op.name: op for op in (
                 "continuation_confirmation_mismatch", "approval_not_native", "approval_required"),
         native_only=True, pre_confirm=_pre_continuation_resolve,
         effects="Needs the client's native confirmation of this exact decision: dismissing the form leaves the wait "
-                "unchanged and is not a rejection. There is no operator fallback and no agent-supplied approval. The "
+                "unchanged and is not a rejection. The MCP operation has no generic or agent-supplied approval; the other human paths (a reply through the gateway, `solar approve continuation.resolve` in a terminal) are not this operation and write the same decision with their own `via`. The "
                 "resolution and its receipt commit together; no transaction is open while the human decides. Once "
                 "approve or reject is committed, new resolutions are refused as already resolved. Recovery after a "
                 "lost response: solar_search scope=tasks task_id=<id> view=continuation decision_key=<request_key> "

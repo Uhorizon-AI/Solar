@@ -1,0 +1,117 @@
+#!/usr/bin/env python3
+"""Match an incoming chat message to the question of a wait and record what it says.
+
+Called by the gateway after n8n authenticated the person and the chat was checked against the
+allowlist. This module trusts that; it never decides who is speaking. It only decides which question
+a message answers, and whether the message is a decision or a comment:
+
+* a first word that is a clear yes or no records that decision (the rest of the text is its comment);
+* anything else is kept as a comment and the wait stays open;
+* a reply to a question's own message picks that question; without a reply target the only open
+  question of the chat is used; several open questions are never guessed.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import re
+from pathlib import Path
+from typing import Optional
+
+import solar_state
+
+YES = frozenset({"yes", "ok", "okay", "approve", "approved", "si", "sí", "aprobar", "aprobado", "vale", "adelante"})
+NO = frozenset({"no", "reject", "rejected", "rechazar", "rechazado", "rechazo", "cancel", "cancelar"})
+_WORD = re.compile(r"^\W*([^\W\d_]+)\W*(.*)$", re.DOTALL)
+
+TEXTS = {
+    "en": dict(
+        decided_yes="Recorded: approved. {title}\nThe task can now be queued through the normal flow; nothing runs from this reply.",
+        decided_no="Recorded: rejected. {title}",
+        comment="Noted as a comment on: {title}\nReply yes or no to decide; the question stays open.",
+        many="There are {n} open questions. Reply directly to the message of the one you mean:\n{items}",
+        stale="That answer is not about the current proposal of \"{title}\" (it changed after the question was sent). Nothing was decided.",
+        done="\"{title}\" already has a decision. Nothing changed.",
+        expired="The time to decide \"{title}\" has passed. Nothing was decided.",
+        failed="Your answer could not be recorded ({code}). Nothing was decided.",
+    ),
+    "es": dict(
+        decided_yes="Registrado: aprobado. {title}\nLa tarea ya se puede encolar por el flujo normal; esta respuesta no ejecuta nada.",
+        decided_no="Registrado: rechazado. {title}",
+        comment="Anotado como comentario en: {title}\nResponde sí o no para decidir; la pregunta sigue abierta.",
+        many="Hay {n} preguntas abiertas. Responde directamente al mensaje de la que te refieres:\n{items}",
+        stale="Esa respuesta no es sobre la propuesta actual de \"{title}\" (cambió después de enviar la pregunta). No se decidió nada.",
+        done="\"{title}\" ya tiene una decisión. No cambió nada.",
+        expired="Pasó el plazo para decidir \"{title}\". No se decidió nada.",
+        failed="No se pudo registrar tu respuesta ({code}). No se decidió nada.",
+    ),
+}
+
+
+def settings_language(workspace: Optional[Path]) -> str:
+    """`es` only when `.solar/settings.json` says Spanish; English otherwise."""
+    try:
+        data = json.loads((Path(workspace) / ".solar" / "settings.json").read_text(encoding="utf-8"))
+        return "es" if isinstance(data, dict) and str(data.get("language", "")).lower().startswith("es") else "en"
+    except Exception:  # noqa: BLE001 - a missing setting means English
+        return "en"
+
+
+def classify(text: str) -> tuple[str, str]:
+    """('yes' | 'no' | 'comment', the comment text). Only the first word decides."""
+    found = _WORD.match(text or "")
+    word = found.group(1).lower() if found else ""
+    if word in YES:
+        return "yes", found.group(2).strip()
+    if word in NO:
+        return "no", found.group(2).strip()
+    return "comment", (text or "").strip()
+
+
+def handle(store, *, channel: str, conversation: str, message_ref: Optional[str], reply_to_ref: Optional[str],
+           text: str, lang: str = "en", via: Optional[str] = None) -> dict:
+    """{'handled': False} when nothing is waiting for this message (the router takes it as before);
+    otherwise {'handled': True, 'reply_text': ..., 'result': ...}."""
+    copy = TEXTS.get(lang, TEXTS["en"])
+    via = via or f"gateway_{channel}"
+    open_waits = store.continuation_open_questions(channel, conversation)
+    if not open_waits:
+        return dict(handled=False)
+    if reply_to_ref:
+        matching = [wait for wait in open_waits if wait["message_ref"] == str(reply_to_ref)]
+        if not matching:
+            return dict(handled=False)          # a reply to something else: ordinary conversation
+        chosen = matching[0]
+    elif len(open_waits) == 1:
+        chosen = open_waits[0]
+    else:
+        items = "\n".join(f"- {wait['title']}" for wait in open_waits[:8])
+        return dict(handled=True, result="ambiguous", reply_text=copy["many"].format(n=len(open_waits), items=items))
+    title = chosen["title"]
+    kind, comment = classify(text)
+    where = dict(channel=channel, conversation=conversation, message_ref=message_ref, text=text)
+    try:
+        if kind == "comment":
+            store.continuation_comment(chosen["task_id"], channel=channel, conversation=conversation,
+                                       message_ref=message_ref, text=text)
+            return dict(handled=True, result="comment", task_id=chosen["task_id"],
+                        reply_text=copy["comment"].format(title=title))
+        key = f"{channel}:{conversation}:{message_ref}" if message_ref else f"{channel}:{conversation}:sha256-{hashlib.sha256(text.encode('utf-8')).hexdigest()[:24]}"
+        receipt = store.continuation_resolve(
+            dict(task_id=chosen["task_id"], outcome="approve" if kind == "yes" else "reject", request_key=key,
+                 proposal_digest=chosen["proposal_digest"], task_fingerprint=chosen["task_fingerprint"],
+                 expected_revision=chosen["revision"]),
+            actor=f"{via}", channel=channel, via=via, comment=comment or None, message=where)
+        return dict(handled=True, result="approved" if kind == "yes" else "rejected", task_id=chosen["task_id"],
+                    receipt=receipt, reply_text=copy["decided_yes" if kind == "yes" else "decided_no"].format(title=title))
+    except solar_state.ContinuationError as exc:
+        code = exc.code
+        if code in ("continuation_already_resolved", "continuation_receipt_conflict"):
+            return dict(handled=True, result="already_resolved", reply_text=copy["done"].format(title=title))
+        if code in ("continuation_proposal_mismatch", "continuation_fingerprint_mismatch",
+                    "continuation_revision_stale", "continuation_binding_diverged"):
+            return dict(handled=True, result="stale", reply_text=copy["stale"].format(title=title))
+        if code == "continuation_expired":
+            return dict(handled=True, result="expired", reply_text=copy["expired"].format(title=title))
+        return dict(handled=True, result="failed", code=code, reply_text=copy["failed"].format(code=code))

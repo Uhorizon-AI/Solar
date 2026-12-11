@@ -101,6 +101,7 @@ def test_rejected_launch_not_in_coverage_and_schema_unknown(ready):
 
 def test_v7_upgrade_is_new_backed_up_migration(ready):
     with st.session(ready, auto_backup=False) as store:
+        store.conn.execute('DROP TABLE continuation_messages')
         store.conn.execute('DROP TABLE continuation_receipts')
         store.conn.execute('DROP TABLE continuations')
         store.conn.execute('DROP TABLE token_observations')
@@ -191,6 +192,7 @@ def test_same_activation_cannot_launch_two_live_attempts(ready):
 def test_v7_existing_reservations_receive_public_identity_and_accept_measurement(ready):
     with st.session(ready, auto_backup=False) as store:
         task, token = active(store)
+        store.conn.execute('DROP TABLE continuation_messages')
         store.conn.execute('DROP TABLE continuation_receipts')
         store.conn.execute('DROP TABLE continuations')
         store.conn.execute('DROP TABLE token_observations')

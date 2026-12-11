@@ -9,6 +9,8 @@ form (a transport failure, not a policy decision).
     solar approve async_execution.propose --global-capacity N [--provider-limit NAME=N ...]
     solar approve async_execution.apply
     solar approve telegram.send --chat-id ID --text TEXT [--parse-mode Markdown|HTML]
+    solar approve continuation.resolve <task id or prefix> approve|reject [--comment TEXT]
+    solar approve --pending      (read only: the waits that still have no decision)
 
 After the operator types `yes` on an interactive terminal, this command runs the operation
 itself. It leaves no grant behind, so no approval id reaches an agent. There is no `--yes`.
@@ -35,7 +37,8 @@ import operations
 from mcp_context import OperationError
 
 # The only operations this channel admits. Nothing else is approvable here, task.approve included.
-ALLOWED = ("task.authorize_run", "async_execution.propose", "async_execution.apply", "telegram.send")
+ALLOWED = ("task.authorize_run", "async_execution.propose", "async_execution.apply", "telegram.send",
+           "continuation.resolve")
 
 
 class Refused(Exception):
@@ -310,13 +313,77 @@ def telegram_send(arguments: dict, tty) -> int:
 
 
 # --------------------------------------------------------------------------
+# continuation.resolve and --pending
+# --------------------------------------------------------------------------
+
+def pending() -> int:
+    """Read only: every wait that still has no decision, oldest first. Needs no terminal and records nothing."""
+    solar_state = _state()
+    with solar_state.read_session() as store:
+        waits = store.continuation_pending()
+    if not waits:
+        print("No decision is pending.")
+        return 0
+    print(f"{len(waits)} decision(s) pending (oldest first). Decide with: "
+          "solar approve continuation.resolve <task id> approve|reject [--comment TEXT]\n")
+    for wait in waits:
+        print(f"- {wait['task_id']}  {approval_text._line(wait['title'], 100)}")
+        print(f"    work {approval_text._line(wait['work_ref'], 80)} / {approval_text._line(wait['step_id'], 80)}"
+              f"  proposal {approval_text._line(wait['proposal_ref'], 80)}  since {wait['created_at']}"
+              + (f"  decide before {wait['claim_before']}" if wait["claim_before"] else ""))
+        if wait["question"]:
+            print("    question: " + approval_text._line(wait["question"], 300))
+    return 0
+
+
+def continuation_resolve(typed_id: str, outcome: str, comment: str | None, tty) -> int:
+    import uuid
+
+    solar_state = _state()
+    try:
+        with solar_state.read_session() as store:
+            task_id = store.task_resolve_id(typed_id)
+            wait = store.continuation_view(task_id)
+    except solar_state.StateError as exc:
+        raise Refused(str(exc)) from None
+    if wait is None:
+        raise Refused("continuation_not_found: that task has no continuation")
+    if wait["state"] != "waiting":
+        raise Refused("continuation_already_resolved: a decision is already recorded; read its receipt")
+    arguments = dict(task_id=task_id, outcome=outcome, request_key="cli-" + uuid.uuid4().hex,
+                     proposal_digest=wait["proposal_digest"], task_fingerprint=wait["task_fingerprint"],
+                     expected_revision=wait["revision"])
+    try:
+        screen = _screen("continuation.resolve",
+                         ["", f"Task id: {task_id}",
+                          *([f"Comment: {approval_text._line(comment, 300)}"] if comment else [])],
+                         _form_lines("continuation.resolve", arguments))
+    except OperationError as exc:
+        raise Refused(f"{exc.code}: {exc}") from None
+    stdin, stdout, name = tty
+    if not confirm(screen, stdin, stdout):
+        print("Cancelled: nothing was decided.", file=sys.stderr)
+        return 1
+    try:
+        with solar_state.session() as store:
+            receipt = store.continuation_resolve(arguments, actor="cli:continuation.resolve", channel="cli",
+                                                 via="operator_cli", comment=comment)
+    except solar_state.ContinuationError as exc:
+        raise Refused(f"{exc.code}: {exc}") from None
+    print(f"Recorded {receipt['outcome']} for {task_id}. Nothing was queued or run.")
+    return 0
+
+
+# --------------------------------------------------------------------------
 # entry point
 # --------------------------------------------------------------------------
 
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="solar approve", description=__doc__.split("\n\n")[0],
                                      epilog="Operator channel: for the human at the terminal. Agents use solar_execute.")
-    sub = parser.add_subparsers(dest="operation", required=True, metavar="<operation>")
+    parser.add_argument("--pending", action="store_true",
+                        help="list the waits that still have no decision (read only)")
+    sub = parser.add_subparsers(dest="operation", required=False, metavar="<operation>")
     run = sub.add_parser("task.authorize_run", help="let a queued, unconfined task run")
     run.add_argument("task", help="task id, or a prefix of at least 8 characters")
     make = sub.add_parser("async_execution.propose", help="write the next async execution configuration")
@@ -329,6 +396,10 @@ def _parser() -> argparse.ArgumentParser:
     send.add_argument("--chat-id", required=True)
     send.add_argument("--text", required=True)
     send.add_argument("--parse-mode", choices=["Markdown", "HTML"])
+    decide = sub.add_parser("continuation.resolve", help="record a decision about a prepared proposal")
+    decide.add_argument("task", help="task id, or a prefix of at least 8 characters")
+    decide.add_argument("outcome", choices=["approve", "reject"])
+    decide.add_argument("--comment", help="optional note kept with the decision")
     return parser
 
 
@@ -350,7 +421,16 @@ def _proposal_arguments(options) -> dict:
 
 
 def main(argv: list[str]) -> int:
-    options = _parser().parse_args(argv[1:])
+    parser = _parser()
+    options = parser.parse_args(argv[1:])
+    if options.pending:
+        try:
+            return pending()
+        except Refused as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 1
+    if not options.operation:
+        parser.error("an operation or --pending is required")
     name = options.operation
     if name not in ALLOWED:   # argparse already refuses; kept so the rule reads in one place
         print(f"error: {name} is not approvable here", file=sys.stderr)
@@ -363,6 +443,8 @@ def main(argv: list[str]) -> int:
             return propose(_proposal_arguments(options), tty)
         if name == "async_execution.apply":
             return apply(tty)
+        if name == "continuation.resolve":
+            return continuation_resolve(options.task, options.outcome, options.comment, tty)
         arguments = dict(text=options.text, chat_id=options.chat_id)
         if options.parse_mode:
             arguments["parse_mode"] = options.parse_mode

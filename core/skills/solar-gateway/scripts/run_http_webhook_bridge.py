@@ -245,6 +245,39 @@ def find_task_for_origin_request(origin_request_id: str) -> Optional[str]:
         return store.task_find_origin(rid)
 
 
+def answer_continuation(chat_id: str, message_id: str, reply_to: str, text: str) -> Optional[Dict[str, Any]]:
+    """If a question Solar asked this chat is waiting, record this message as its answer or comment and
+    return the reply to send back. None when nothing is waiting for it (the router handles it as before).
+
+    Only called after n8n's secret and the allowlisted chat were checked: that is what says who is
+    speaking. A failure here never blocks ordinary conversation."""
+    if not chat_id or not text:
+        return None
+    root = Path(__file__).resolve().parents[2]
+    for sub in ("solar-state", "solar-router"):
+        scripts = str(root / sub / "scripts")
+        if scripts not in sys.path:
+            sys.path.insert(0, scripts)
+    try:
+        import continuation_inbox
+        import conversation_log
+        import solar_state
+
+        with solar_state.session() as store:
+            outcome = continuation_inbox.handle(
+                store, channel="telegram", conversation=chat_id, message_ref=message_id or None,
+                reply_to_ref=reply_to or None, text=text,
+                lang=continuation_inbox.settings_language(Path(os.environ.get("SOLAR_WORKSPACE") or Path.cwd())))
+    except Exception as exc:  # noqa: BLE001
+        print(f"[http-bridge] continuation reply failed: {type(exc).__name__}: {exc}", flush=True)
+        return None
+    if not outcome.get("handled"):
+        return None
+    conversation_log.append("telegram", chat_id, "user", text)
+    conversation_log.append("telegram", chat_id, "assistant", outcome["reply_text"])
+    return outcome
+
+
 # ---------------------------------------------------------------------------
 # WS bridge communication
 # ---------------------------------------------------------------------------
@@ -412,6 +445,8 @@ def parse_n8n_request(payload: Dict[str, Any]) -> Optional[Dict[str, Any]]:
             "user_id": str(payload.get("user_id", "n8n-user")),
             "text": text,
             "chat_id": chat_id,
+            "message_id": str(payload.get("message_id") or "").strip(),
+            "reply_to_message_id": str(payload.get("reply_to_message_id") or "").strip(),
             "identity_error": identity_error,
         }
 
@@ -434,6 +469,8 @@ def parse_n8n_request(payload: Dict[str, Any]) -> Optional[Dict[str, Any]]:
         "user_id": str(payload.get("user_id", "n8n-user")),
         "text": str(text),
         "chat_id": chat_id,
+        "message_id": str(payload.get("message_id") or "").strip(),
+        "reply_to_message_id": str(payload.get("reply_to_message_id") or "").strip(),
         "identity_error": identity_error,
     }
 
@@ -693,6 +730,23 @@ class WebhookHandler(BaseHTTPRequestHandler):
                         }
                         self.write_n8n_json(HTTPStatus.OK, body, rid)
                         return
+
+                    if origin_ok:
+                        answered = answer_continuation(
+                            chat_id, parsed_n8n.get("message_id") or "",
+                            parsed_n8n.get("reply_to_message_id") or "", parsed_n8n["text"])
+                        if answered is not None:
+                            body = {
+                                "status": "success",
+                                "request_id": rid,
+                                "bridge": BRIDGE_NAME,
+                                "route": self.path.split("?", 1)[0],
+                                "reply_text": answered["reply_text"],
+                                "decision": {"kind": "continuation_" + answered["result"],
+                                             **({"task_id": answered["task_id"]} if answered.get("task_id") else {})},
+                            }
+                            self.write_n8n_json(HTTPStatus.OK, body, rid)
+                            return
 
                     correlated = find_task_for_origin_request(rid)
                     if correlated:

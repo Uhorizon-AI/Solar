@@ -2,7 +2,7 @@
 
 **Triage level:** standard
 **Date:** 2026-12-11
-**Status:** implemented; PR review and CI pending
+**Status:** implemented (decision wait and continuity loop); PR review and CI pending
 
 ## Objective
 
@@ -15,7 +15,8 @@ Prepare one ordinary one-off draft task and its human-decision wait atomically a
 - Guards for approval, claims, imports, generic transitions, setters, adoption and execution; independent continuation errors outside review-input recovery.
 - A consistent read snapshot binds the native form's displayed action to the validated proposal. It ends before human interaction; unavailable presentation never falls back to a generic form.
 - Disposable regression tests, contracts, skill documentation and changelog.
-- Excluded: signals, planning, business adapters, notifications, remote/operator resolution, mandatory coordinator, project hierarchy, real runtime migration and installation.
+- Asking and answering (same change): optional `question`, Telegram notice, message record (schema v11), reply matching in the gateway, `solar approve continuation.resolve` and `--pending`, `via` in every receipt. See "Asking and answering" in the contract.
+- Excluded: signals, planning, business adapters, other notification channels, mandatory coordinator, project hierarchy, real runtime migration and installation. Decisions arriving by reply or terminal never queue, approve or run anything.
 
 ## Acceptance criteria
 

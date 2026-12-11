@@ -83,14 +83,16 @@ def test_the_operations_are_discoverable_with_schema_and_contract(env):
     assert operations.OPERATIONS["continuation.prepare"].client_consent is True
     assert "continuation" in mcp_server._VIEWS
     assert "continuation.resolve" in mcp_server.TOOLS["solar_execute"]["description"]
-    assert "continuation.resolve" not in operator_approve.ALLOWED
+    assert "continuation.resolve" in operator_approve.ALLOWED          # the terminal is another human path
     contract = docs(id="operation:continuation.resolve")
-    assert "native_elicitation" in contract["approval"] and "no operator fallback" in contract["approval"]
+    assert "native_elicitation" in contract["approval"] and "Generic grants are refused" in contract["approval"]
 
 
-def test_the_operator_fallback_refuses_the_decision(env):
-    with pytest.raises(operator_approve.Refused, match="not approvable here"):
-        operator_approve._validated("continuation.resolve", resolve_args(prepare()["task_id"]))
+def test_a_generic_mcp_grant_still_cannot_decide_even_though_the_terminal_can(env):
+    """The terminal path is its own command; through MCP only a native form decides."""
+    task_id = prepare()["task_id"]
+    call("solar_execute", dict(operation="continuation.resolve", arguments=resolve_args(task_id)))
+    assert not mcp_approve.listing()
 
 
 # -- preparation -----------------------------------------------------------------------------------
