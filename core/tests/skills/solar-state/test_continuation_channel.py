@@ -284,3 +284,11 @@ def test_a_late_answer_to_an_expired_question_says_the_time_passed(store, monkey
     monkeypatch.setattr(solar_state, "_continuation_now", lambda: solar_state._instant("2031-01-01T00:00:00+00:00"))
     late = reply(store, "yes")
     assert late["result"] == "closed" and "time to decide" in late["reply_text"]
+
+
+def test_a_reply_to_an_older_question_of_a_still_open_wait_still_counts(store):
+    made = asked(store, message_ref="900")
+    store.continuation_record_question(made["task_id"], channel="telegram", conversation=CHAT,
+                                       message_ref="930", text="asked again")
+    out = reply(store, "yes", message_ref="931", reply_to="900")
+    assert out["result"] == "approved"

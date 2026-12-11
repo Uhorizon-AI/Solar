@@ -3356,11 +3356,7 @@ class _ContinuationMixin:
             "SELECT m.* FROM continuation_messages m WHERE m.channel = ? AND m.conversation = ? "
             "AND m.direction = 'out' AND m.kind = 'question' AND m.message_ref IS NOT NULL "
             "ORDER BY m.id DESC", (channel, conversation)).fetchall()
-        seen = set()
-        for message in rows:
-            if message["continuation_id"] in seen:
-                continue
-            seen.add(message["continuation_id"])
+        for message in rows:                 # every sent question of an open wait: a reply to any of them counts
             wait = self.conn.execute("SELECT * FROM continuations WHERE id = ?",
                                      (message["continuation_id"],)).fetchone()
             task = self.conn.execute("SELECT status, title FROM tasks WHERE id = ?",

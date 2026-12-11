@@ -2,7 +2,7 @@
 
 ## Trust boundary
 
-The model proposes a tool call. For `task.authorize_run`, `async_execution.*` and `telegram.send`, the MCP server requests confirmation through
+The model proposes a tool call. For `task.authorize_run`, `continuation.resolve`, `async_execution.*` and `telegram.send`, the MCP server requests confirmation through
 `elicitation/create` only if the client advertised form elicitation; the task lifecycle operations
 (`client_consent`) do not use this path. The client
 must present the request to the human. Only an `accept` response to that pending

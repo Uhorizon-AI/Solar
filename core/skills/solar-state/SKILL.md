@@ -237,7 +237,7 @@ records one synthesis attempt after terminal children. See the
 `continuation_view` and `continuation_receipt` are read-only. The first claim writes a
 durable marker with the move to `active` (`_continuation_consume`), and claims, queue
 approval, requeue, adoption and `execution_snapshot` share `_continuation_reason`. Contract:
-[continuation](../../docs/continuation-contract.md). Schema v10.
+[continuation](../../docs/continuation-contract.md). Schema v11 (v10 plus the question and `continuation_messages`).
 
 ## Repository review profile
 

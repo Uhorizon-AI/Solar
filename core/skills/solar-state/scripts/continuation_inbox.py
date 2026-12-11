@@ -34,6 +34,7 @@ TEXTS = {
         comment="Noted as a comment on: {title}\nReply yes or no to decide; the question stays open.",
         hint="To decide, reply to the question's own message with yes or no (a comment may follow).",
         seen="Already recorded; nothing changed.",
+        gone="\"{title}\" is no longer open for a decision. Nothing was decided.",
         many="There are {n} open questions. Reply directly to the message of the one you mean:\n{items}",
         stale="That answer is not about the current proposal of \"{title}\" (it changed after the question was sent). Nothing was decided.",
         done="\"{title}\" already has a decision. Nothing changed.",
@@ -46,6 +47,7 @@ TEXTS = {
         comment="Anotado como comentario en: {title}\nResponde sí o no para decidir; la pregunta sigue abierta.",
         hint="Para decidir, responde al mensaje de la propia pregunta con sí o no (puede seguir un comentario).",
         seen="Ya estaba registrado; no cambió nada.",
+        gone="\"{title}\" ya no está abierta a decisión. No se decidió nada.",
         many="Hay {n} preguntas abiertas. Responde directamente al mensaje de la que te refieres:\n{items}",
         stale="Esa respuesta no es sobre la propuesta actual de \"{title}\" (cambió después de enviar la pregunta). No se decidió nada.",
         done="\"{title}\" ya tiene una decisión. No cambió nada.",
@@ -88,7 +90,7 @@ def handle(store, *, channel: str, conversation: str, message_ref: Optional[str]
         closed = store.continuation_question_by_ref(channel, conversation, str(reply_to_ref))
         if closed is not None and not any(w["message_ref"] == str(reply_to_ref) for w in open_waits):
             # A late or repeated answer to a question that is no longer open: say so, decide nothing.
-            key = "expired" if closed["state"] == "expired" else "done"
+            key = {"expired": "expired", "closed": "gone"}.get(closed["state"], "done")
             return dict(handled=True, result="closed", task_id=closed["task_id"],
                         reply_text=copy[key].format(title=closed["title"]))
     if not open_waits:
@@ -98,11 +100,12 @@ def handle(store, *, channel: str, conversation: str, message_ref: Optional[str]
         if not matching:
             return dict(handled=False)          # a reply to something else: ordinary conversation
         chosen = matching[0]
-    elif len(open_waits) == 1:
+    elif len({wait["continuation_id"] for wait in open_waits}) == 1:
         chosen = open_waits[0]
     else:
-        items = "\n".join(f"- {wait['title']}" for wait in open_waits[:8])
-        return dict(handled=True, result="ambiguous", reply_text=copy["many"].format(n=len(open_waits), items=items))
+        titles = list(dict.fromkeys(wait["title"] for wait in open_waits))
+        items = "\n".join(f"- {title}" for title in titles[:8])
+        return dict(handled=True, result="ambiguous", reply_text=copy["many"].format(n=len(titles), items=items))
     title = chosen["title"]
     kind, comment = classify(text)
     hint = False
