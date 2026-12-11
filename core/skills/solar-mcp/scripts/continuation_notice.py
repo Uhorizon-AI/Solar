@@ -30,7 +30,8 @@ TEXTS = {
 def _text(lang: str, task: dict, question: str, proposal: str, digest: str) -> str:
     """The question plus what approving it would allow, so a yes is never given blind."""
     def shown(value):
-        return " ".join(str(value or "—").split())[:200]
+        flat = " ".join(str(value or "—").split())
+        return flat if len(flat) <= 500 else flat[:499] + "…"
     return TEXTS.get(lang, TEXTS["en"]).format(
         title=shown(task.get("title")), question=question, object=shown(task.get("object")),
         scope=shown(task.get("scope")), effect=shown(task.get("effect")), proposal=proposal, digest=digest[:12])
@@ -74,6 +75,10 @@ def send_question(task_id: str, *, lang: str = "en") -> dict:
             store.continuation_record_question(task_id, channel="telegram", conversation=chat_id,
                                                message_ref=message_ref, text=text)
         _log(chat_id, text)
+        if message_ref is None:
+            return dict(status="sent_unlinked", chat_id=chat_id,
+                        reason="sent, but its Telegram message id was not read: a reply cannot be matched; "
+                               "decide with the native form or `solar approve continuation.resolve`")
         return dict(status="sent", chat_id=chat_id, message_ref=message_ref)
     except Exception as exc:  # noqa: BLE001 - a notice must never fail the preparation that asked for it
         return dict(status="failed", reason=f"{type(exc).__name__}: {exc}"[:200])

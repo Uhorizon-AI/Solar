@@ -48,7 +48,8 @@ def asked(store, step="step-1", message_ref="900", **over):
     return made
 
 
-def reply(store, text, message_ref="901", reply_to=None, lang="en"):
+def reply(store, text, message_ref="901", reply_to="900", lang="en"):
+    """By default an answer replies to the first question (message 900), as a person swipes to reply."""
     return continuation_inbox.handle(store, channel="telegram", conversation=CHAT, message_ref=message_ref,
                                      reply_to_ref=reply_to, text=text, lang=lang)
 
@@ -159,7 +160,7 @@ def test_free_text_is_a_comment_and_the_wait_stays_open(store):
     assert [c["text"] for c in view["comments"]] == ["Can we add the Q3 numbers first?"]
     assert view["comments"][0]["channel"] == "telegram"
     assert store.task_status(made["task_id"]) == "draft"
-    assert reply(store, "yes")["result"] == "approved"                   # the same wait can still be decided
+    assert reply(store, "yes", message_ref="905")["result"] == "approved"  # the same wait can still be decided
     with pytest.raises(ContinuationError) as caught:
         store.continuation_comment(made["task_id"], channel="telegram", conversation=CHAT, message_ref="9",
                                    text="too late")
@@ -170,19 +171,19 @@ def test_a_redelivered_message_changes_nothing_twice(store):
     made = asked(store)
     first = reply(store, "yes", message_ref="901")
     assert first["result"] == "approved"
-    again = reply(store, "yes", message_ref="901")
-    assert again["handled"] is False                                      # nothing is open any more
+    again = reply(store, "yes", message_ref="901", reply_to=None)
+    assert again["handled"] and again["result"] == "duplicate"            # recognised, never passed on
     assert store.conn.execute("SELECT COUNT(*) FROM continuation_receipts").fetchone()[0] == 1
     comment_task = asked(store, step="step-2", message_ref="910")
-    reply(store, "any text", message_ref="911")
-    reply(store, "any text", message_ref="911")
+    reply(store, "any text", message_ref="911", reply_to="910")
+    reply(store, "any text", message_ref="911", reply_to="910")
     assert len(store.continuation_view(comment_task["task_id"])["comments"]) == 1
     assert made["task_id"] != comment_task["task_id"]
 
 
 def test_without_a_reply_target_several_open_questions_are_never_guessed(store):
     one, two = asked(store, "step-1", "900"), asked(store, "step-2", "910")
-    out = reply(store, "yes")
+    out = reply(store, "yes", reply_to=None)
     assert out["handled"] and out["result"] == "ambiguous"
     assert "Report step-1" in out["reply_text"] and "Report step-2" in out["reply_text"]
     assert store.continuation_view(one["task_id"])["state"] == "waiting"
@@ -199,7 +200,7 @@ def test_a_reply_to_a_question_message_picks_that_question(store):
 def test_a_reply_to_some_other_message_is_ordinary_conversation(store):
     asked(store)
     assert reply(store, "yes", reply_to="5") == dict(handled=False)
-    assert reply(store, "yes")["result"] == "approved"                   # no target: the only open question
+    assert reply(store, "yes")["result"] == "approved"
 
 
 def test_nothing_open_means_the_router_handles_the_message(store):
@@ -221,7 +222,8 @@ def test_a_decision_made_elsewhere_is_reported_not_overwritten(store):
     store.continuation_resolve(dict(task_id=made["task_id"], outcome="reject", request_key="native-1",
                                     proposal_digest=PROPOSAL, task_fingerprint=made["task_fingerprint"],
                                     expected_revision=1), via="native_form")
-    assert reply(store, "yes") == dict(handled=False)                    # closed: no longer an open question
+    closed = reply(store, "yes")                                         # closed: told so, nothing applied
+    assert closed["result"] == "closed" and store.continuation_view(made["task_id"])["state"] == "rejected"
 
 
 # -- how a decision arrived ---------------------------------------------------------------------------------
@@ -252,11 +254,12 @@ def test_pending_lists_waits_oldest_first_with_their_question(store):
 
 def test_without_a_reply_target_a_sentence_never_decides(store):
     made = asked(store)
-    out = reply(store, "no, cancel the other thing")
+    out = reply(store, "no, cancel the other thing", reply_to=None, message_ref="920")
     assert out["result"] == "comment" and "reply to the question's own message" in out["reply_text"]
-    assert reply(store, "ok thanks")["result"] == "comment"
+    assert reply(store, "ok thanks", reply_to=None, message_ref="921")["result"] == "comment"
     assert store.continuation_view(made["task_id"])["state"] == "waiting"
-    assert reply(store, "No.")["result"] == "rejected"                  # the bare word does
+    assert reply(store, "No.", reply_to=None, message_ref="922")["result"] == "comment"      # not even the bare word, without a target
+    assert reply(store, "No.")["result"] == "rejected"                   # replying to the question does
 
 
 def test_a_late_answer_to_a_closed_question_is_told_so_and_decides_nothing(store):
@@ -265,7 +268,7 @@ def test_a_late_answer_to_a_closed_question_is_told_so_and_decides_nothing(store
     late = reply(store, "no", message_ref="950", reply_to="900")
     assert late["handled"] and late["result"] == "closed" and "already has a decision" in late["reply_text"]
     assert store.continuation_view(made["task_id"])["state"] == "approved"
-    assert reply(store, "yes", reply_to="12345") == dict(handled=False)  # some unrelated message
+    assert reply(store, "yes", message_ref="960", reply_to="12345") == dict(handled=False)  # some unrelated message
 
 
 def test_a_question_without_a_message_id_is_never_matched(store):
@@ -274,3 +277,10 @@ def test_a_question_without_a_message_id_is_never_matched(store):
                                        message_ref=None, text="q")
     assert store.continuation_open_questions("telegram", CHAT) == []
     assert reply(store, "yes") == dict(handled=False)
+
+
+def test_a_late_answer_to_an_expired_question_says_the_time_passed(store, monkeypatch):
+    asked(store, claim_before="2030-01-01T00:00:00+00:00")
+    monkeypatch.setattr(solar_state, "_continuation_now", lambda: solar_state._instant("2031-01-01T00:00:00+00:00"))
+    late = reply(store, "yes")
+    assert late["result"] == "closed" and "time to decide" in late["reply_text"]

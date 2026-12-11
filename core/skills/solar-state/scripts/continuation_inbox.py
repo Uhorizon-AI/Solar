@@ -6,8 +6,8 @@ allowlist. This module trusts that; it never decides who is speaking. It only de
 a message answers, and whether the message is a decision or a comment:
 
 * a first word that is a clear yes or no records that decision (the rest of the text is its comment),
-  but only when the message replies to the question's own message; without a reply target only the bare
-  word decides, so a sentence that merely starts with "no" in the middle of other talk never does;
+  but only when the message replies to the question's own message; without a reply target nothing decides,
+  since a bare "yes" may be meant for something else the router asked;
 * anything else is kept as a comment and the wait stays open;
 * a reply to a question's own message picks that question; without a reply target the only open
   question of the chat is used; several open questions are never guessed.
@@ -32,7 +32,8 @@ TEXTS = {
         decided_yes="Recorded: approved. {title}\nThe task can now be queued through the normal flow; nothing runs from this reply.",
         decided_no="Recorded: rejected. {title}",
         comment="Noted as a comment on: {title}\nReply yes or no to decide; the question stays open.",
-        hint="To decide with a comment, reply to the question's own message.",
+        hint="To decide, reply to the question's own message with yes or no (a comment may follow).",
+        seen="Already recorded; nothing changed.",
         many="There are {n} open questions. Reply directly to the message of the one you mean:\n{items}",
         stale="That answer is not about the current proposal of \"{title}\" (it changed after the question was sent). Nothing was decided.",
         done="\"{title}\" already has a decision. Nothing changed.",
@@ -43,7 +44,8 @@ TEXTS = {
         decided_yes="Registrado: aprobado. {title}\nLa tarea ya se puede encolar por el flujo normal; esta respuesta no ejecuta nada.",
         decided_no="Registrado: rechazado. {title}",
         comment="Anotado como comentario en: {title}\nResponde sí o no para decidir; la pregunta sigue abierta.",
-        hint="Para decidir con un comentario, responde al mensaje de la propia pregunta.",
+        hint="Para decidir, responde al mensaje de la propia pregunta con sí o no (puede seguir un comentario).",
+        seen="Ya estaba registrado; no cambió nada.",
         many="Hay {n} preguntas abiertas. Responde directamente al mensaje de la que te refieres:\n{items}",
         stale="Esa respuesta no es sobre la propuesta actual de \"{title}\" (cambió después de enviar la pregunta). No se decidió nada.",
         done="\"{title}\" ya tiene una decisión. No cambió nada.",
@@ -80,11 +82,13 @@ def handle(store, *, channel: str, conversation: str, message_ref: Optional[str]
     copy = TEXTS.get(lang, TEXTS["en"])
     via = via or f"gateway_{channel}"
     open_waits = store.continuation_open_questions(channel, conversation)
+    if message_ref and store.continuation_message_seen(channel, conversation, str(message_ref)):
+        return dict(handled=True, result="duplicate", reply_text=copy["seen"])     # a redelivery: nothing again
     if reply_to_ref:
         closed = store.continuation_question_by_ref(channel, conversation, str(reply_to_ref))
         if closed is not None and not any(w["message_ref"] == str(reply_to_ref) for w in open_waits):
             # A late or repeated answer to a question that is no longer open: say so, decide nothing.
-            key = "expired" if closed["state"] == "waiting" else "done"
+            key = "expired" if closed["state"] == "expired" else "done"
             return dict(handled=True, result="closed", task_id=closed["task_id"],
                         reply_text=copy[key].format(title=closed["title"]))
     if not open_waits:
@@ -102,8 +106,8 @@ def handle(store, *, channel: str, conversation: str, message_ref: Optional[str]
     title = chosen["title"]
     kind, comment = classify(text)
     hint = False
-    if kind != "comment" and not reply_to_ref and comment:
-        kind, comment, hint = "comment", (text or "").strip(), True     # a sentence is not a bare answer
+    if kind != "comment" and not reply_to_ref:
+        kind, comment, hint = "comment", (text or "").strip(), True     # no reply target: never a decision
     where = dict(channel=channel, conversation=conversation, message_ref=message_ref, text=text)
     try:
         if kind == "comment":

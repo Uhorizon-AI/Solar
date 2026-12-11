@@ -28,7 +28,7 @@ Approvals bind the operation name, exact arguments (a task's `expected_row_versi
 reserved under a process-shared lock before side effects. A failed execution may
 already have caused effects: it consumes the approval too. Inspect state before
 retrying. Legacy approvals without the workspace-bound hash, and approvals that name a previous tool, must be reapproved.
-Approvals are given through the MCP form. If the client does not raise it, the agent does not bypass the approval: it tells the user and suggests they run `solar approve <operation>` in their own terminal (the operator channel, below), for `task.authorize_run`, `async_execution.propose`, `async_execution.apply` or `telegram.send`.
+Approvals are given through the MCP form. If the client does not raise it, the agent does not bypass the approval: it tells the user and suggests they run `solar approve <operation>` in their own terminal (the operator channel, below), for `task.authorize_run`, `async_execution.propose`, `async_execution.apply`, `telegram.send` or `continuation.resolve`.
 Telegram confirmation requires an explicit destination (`chat_id` is required by the schema), so changing the default
 chat cannot redirect a confirmed call.
 

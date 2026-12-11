@@ -3386,8 +3386,17 @@ class _ContinuationMixin:
         task = self.conn.execute("SELECT title FROM tasks WHERE id = ?", (wait["task_id"],)).fetchone() if wait else None
         if wait is None or task is None:
             return None
-        decided = wait["state"] != "waiting" or bool(wait["first_claim_at"])
-        return dict(task_id=wait["task_id"], title=task["title"], state=wait["state"] if decided else "waiting")
+        if wait["state"] != "waiting" or wait["first_claim_at"]:
+            state = "decided"
+        else:
+            state = "expired" if _continuation_expired(wait) else "closed"
+        return dict(task_id=wait["task_id"], title=task["title"], state=state)
+
+    def continuation_message_seen(self, channel: str, conversation: str, message_ref: str) -> bool:
+        """True when this inbound message was already recorded (a decision or a comment)."""
+        return self.conn.execute(
+            "SELECT 1 FROM continuation_messages WHERE channel = ? AND conversation = ? AND message_ref = ? "
+            "AND direction = 'in'", (channel, conversation, message_ref)).fetchone() is not None
 
     def continuation_comment(self, task_id: str, *, channel: str, conversation: str,
                              message_ref: Optional[str], text: str) -> dict:

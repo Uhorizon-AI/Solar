@@ -46,12 +46,13 @@ button is one case of that. Free text is the normal case.
    No open question: the message goes to the router as before.
    - A first word that is a clear yes (`yes`, `si`, `sí`, `approve`, `aprobar`) or a clear no (`no`,
      `reject`, `rechazar`) records that decision and the rest of the text is kept as its comment, but only
-     when the message replies to the question's own message. Without a reply target only the bare word decides;
-     a sentence is kept as a comment and the person is told to reply to the question. Weak words (`ok`, `vale`)
+     when the message replies to the question's own message. Without a reply target nothing decides (a bare
+     "yes" may be meant for the router); the text is kept as a comment and the person is told to reply to the question. Weak words (`ok`, `vale`)
      never decide.
    - The notice shows the object, scope and effect of the proposal, so a yes is not given blind.
    - A reply to a question that is no longer open (decided, expired) is answered as closed and decides nothing.
-   - A question whose Telegram message id could not be read is recorded but never matched: decide it by another path.
+   - A question whose Telegram message id could not be read is recorded but never matched: the notice result says `sent_unlinked`; decide it by another path.
+   - A redelivered message already recorded for the chat is answered as done, never passed on.
    - Anything else is stored as a **comment** on the wait. The wait stays open and Solar says so.
    - The decision uses the proposal digest, fingerprint and revision recorded with the question,
      not the current ones: if the proposal changed since, the answer is refused and the person told.
@@ -86,8 +87,8 @@ The occurrence key is `(workspace id, physical planet path, work_ref, step_id)`.
   completed. The same key with a different `P` is `continuation_conflict`.
 - Tables: `continuations` (`UNIQUE(task_id)`, `UNIQUE(workspace_id, planet_path, work_ref,
   step_id)`, task foreign key) and `continuation_receipts`. Schema v10 is additive and
-  backed up; code that speaks v9 refuses a v10 base, so it cannot claim a pending
-  continuation. Downgrading a SHA is not data rollback: restoring an older backup is a
+  backed up; v11 (the question and `continuation_messages`) is additive over it. Code that speaks an older
+  version refuses a newer base, so it cannot claim a pending continuation. Downgrading a SHA is not data rollback: restoring an older backup is a
   separate recovery decision that may discard later writes.
 
 ## Binding

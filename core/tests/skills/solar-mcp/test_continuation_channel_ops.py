@@ -67,6 +67,21 @@ def test_a_question_is_sent_once_to_the_configured_chat_and_recorded(env, sender
     assert [(line["role"], "Ship the weekly report?" in line["text"]) for line in log_lines()] == [("assistant", True)]
 
 
+def test_a_sent_question_whose_message_id_cannot_be_read_says_it_is_unlinked(env, stubbed_send, monkeypatch):
+    real = subprocess.run
+
+    def no_id(cmd, **kwargs):
+        if any("send_telegram.sh" in str(part) for part in cmd):
+            return subprocess.CompletedProcess(cmd, 0, "OK: message sent to Telegram chat 4242.\n", "")
+        return real(cmd, **kwargs)
+
+    monkeypatch.setattr(operations.subprocess, "run", no_id)
+    result = prepare(question="Ship it?")
+    assert result["notice"]["status"] == "sent_unlinked" and "native form" in result["notice"]["reason"]
+    with solar_state.session() as store:
+        assert store.continuation_open_questions("telegram", "4242") == []
+
+
 def test_without_a_question_nothing_is_sent(env, sender):
     result = prepare()
     assert "notice" not in result and sender == []
