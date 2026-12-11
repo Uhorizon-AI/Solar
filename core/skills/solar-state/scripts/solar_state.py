@@ -3110,8 +3110,9 @@ class _ContinuationMixin:
                     conn, found, _get_pair(json.loads(member["frontmatter"]), "continuation_policy"),
                     member["status"], json.loads(member["frontmatter"]), member["body"])
                 # A task that was approved, claimed or finished legitimately differs in content from the
-                # draft; only a broken membership or binding is reported on a retry.
-                if diverged and diverged != "continuation_fingerprint_diverged":
+                # draft; a draft still waiting must be unchanged, and a broken binding is always reported.
+                waiting_draft = member["status"] == "draft" and found["state"] == "waiting"
+                if diverged and (diverged != "continuation_fingerprint_diverged" or waiting_draft):
                     raise ContinuationError(diverged, "the prepared task no longer matches its binding",
                                             continuation_id=found["id"], task_id=found["task_id"])
                 return _continuation_ids(conn, found, created=False)
@@ -4292,10 +4293,11 @@ class Session(_ContinuationMixin):
                                             (task_id,)).fetchone()["frontmatter"])
             return _field(pairs, "notify_run") or ""
 
-    def continuation_fail_broken(self, task_id: str) -> Optional[str]:
+    def continuation_fail_broken(self, task_id: str) -> Optional[tuple]:
         """An active member whose binding broke after admission can never run: move it to error so it
-        stops holding capacity until its lease runs out. Returns the stable code it was failed with,
-        or None when the task is not an active member with a broken binding (nothing changes)."""
+        stops holding capacity until its lease runs out. Returns (stable code, run that failed), the run
+        being what a failure notice is bound to, or None when the task is not an active member with a
+        broken binding (nothing changes)."""
         with _transaction(self.conn) as conn:
             row = conn.execute("SELECT status, frontmatter, body FROM tasks WHERE id = ?",
                                (task_id,)).fetchone()
@@ -4312,7 +4314,9 @@ class Session(_ContinuationMixin):
                   rewrite_body=lambda body: body.rstrip("\n") + "\n\n" + suffix.strip("\n") + "\n",
                   fields={"failure_code": code})
             _audit(conn, "continuation_broken", task_id=task_id, code=code)
-            return code
+            failed = json.loads(conn.execute("SELECT frontmatter FROM tasks WHERE id = ?",
+                                             (task_id,)).fetchone()["frontmatter"])
+            return code, _field(failed, "notify_run") or ""
 
     def task_await(self, task_id: str, child_ids: Iterable[str],
                    token: Optional[str] = None) -> None:

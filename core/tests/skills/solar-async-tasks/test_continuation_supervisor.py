@@ -18,7 +18,7 @@ class Store:
 
     def continuation_fail_broken(self, task_id):
         self.failed.append(task_id)
-        return self.fail_code
+        return self.fail_code, "run-7"
 
 
 @pytest.fixture
@@ -32,7 +32,7 @@ def sup(rig, monkeypatch):
 
         notices = []
         monkeypatch.setattr(supervisor, "_session", session)
-        monkeypatch.setattr(supervisor, "_notify_failure", lambda task_id, run="": notices.append(task_id))
+        monkeypatch.setattr(supervisor, "_notify_failure", lambda task_id, run="": notices.append((task_id, run)))
         return SimpleNamespace(supervisor=supervisor, notices=notices)
     return build
 
@@ -43,7 +43,7 @@ def test_a_refused_adoption_for_a_broken_binding_fails_the_task(sup, entry):
     built = sup(store)
     result = getattr(built.supervisor, entry)("t-1")
     assert result is None
-    assert store.failed == ["t-1"] and built.notices == ["t-1"]
+    assert store.failed == ["t-1"] and built.notices == [("t-1", "run-7")]
 
 
 @pytest.mark.parametrize("reason", ["lease_valid", "owner_alive", "maintenance", "not_active"])

@@ -978,8 +978,21 @@ def test_an_active_member_with_a_broken_binding_is_failed_and_frees_its_reservat
     assert store.continuation_fail_broken(task_id) is None               # healthy: nothing changes
     assert store.task_status(task_id) == "active"
     drop_policy(store, task_id)
-    assert store.continuation_fail_broken(task_id) == "continuation_policy_removed"
+    failed = store.continuation_fail_broken(task_id)
+    assert failed[0] == "continuation_policy_removed" and failed[1]     # the run a notice is bound to
     task = store.task_get(task_id)
     assert task["status"] == "error" and "error_code: continuation_policy_removed" in task["body"]
     assert store.conn.execute("SELECT COUNT(*) FROM execution_reservations").fetchone()[0] == 0
     assert store.continuation_fail_broken(task_id) is None               # already terminal
+
+
+def test_a_waiting_draft_that_was_edited_is_not_reported_as_the_same_preparation(store):
+    first = prepare(store)
+    with solar_state._transaction(store.conn) as conn:
+        task = store.task_get(first["task_id"])
+        pairs = task["frontmatter"]
+        solar_state._set_pair(pairs, "scope", ' "something else"')
+        solar_state._write_task(conn, first["task_id"], task["status"], pairs, task["body"], insert=False)
+    with pytest.raises(ContinuationError) as caught:
+        prepare(store)
+    assert caught.value.code == "continuation_fingerprint_diverged"

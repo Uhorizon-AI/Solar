@@ -1125,10 +1125,11 @@ class Supervisor:
         """Adoption refused because the task's continuation binding broke after admission: nothing may
         run it again, so it goes to error instead of holding its reservation."""
         if str(taken.get("reason", "")).startswith("continuation_"):
-            code = store.continuation_fail_broken(task_id)
-            if code:
+            failed = store.continuation_fail_broken(task_id)
+            if failed:
+                code, run = failed
                 log(f"{task_id}: continuation binding broken after admission ({code}); failed, not retried")
-                self._notify_failure(task_id)
+                self._notify_failure(task_id, run)
 
     def _take_over(self, task_id: str) -> None:
         """A manual activation: the reservation exists and no executor was attached. Take it over
