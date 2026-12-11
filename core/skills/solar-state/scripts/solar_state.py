@@ -2998,14 +2998,23 @@ def _continuation_consume(conn, task_id: str) -> Optional[str]:
     if row is None:
         return None
     moment = _continuation_now()
+    task = conn.execute("SELECT status, frontmatter, body FROM tasks WHERE id = ?", (task_id,)).fetchone()
+    problem = (_continuation_binding_problem(conn, row, _get_pair(json.loads(task["frontmatter"]),
+                                                                  "continuation_policy"),
+                                             task["status"], json.loads(task["frontmatter"]), task["body"])
+               if task else "continuation_row_missing")
+    if problem:
+        return problem
     if row["first_claim_at"]:
         return "continuation_recovery_required"
     if row["state"] != "approved":
         return "continuation_waiting" if row["state"] == "waiting" else "continuation_rejected"
     if row["claim_before"] and not moment < _instant(row["claim_before"]):
         return "continuation_expired"
-    conn.execute("UPDATE continuations SET first_claim_at = ? WHERE id = ? AND first_claim_at IS NULL",
-                 (moment.strftime("%Y-%m-%dT%H:%M:%S.%fZ"), row["id"]))
+    marked = conn.execute("UPDATE continuations SET first_claim_at = ? WHERE id = ? AND first_claim_at IS NULL",
+                          (moment.strftime("%Y-%m-%dT%H:%M:%S.%fZ"), row["id"]))
+    if marked.rowcount != 1:
+        return "continuation_recovery_required"      # someone else consumed it: never claim twice
     _audit(conn, "continuation_first_claim", task_id=task_id, continuation_id=row["id"])
     return None
 
@@ -3092,6 +3101,19 @@ class _ContinuationMixin:
                         "continuation_conflict",
                         "this work_ref and step_id were prepared with different content; retire the old "
                         "task and prepare a new step_id", continuation_id=found["id"], task_id=found["task_id"])
+                member = conn.execute("SELECT status, frontmatter, body FROM tasks WHERE id = ?",
+                                      (found["task_id"],)).fetchone()
+                if member is None:
+                    raise ContinuationError("continuation_row_missing", "the prepared task no longer exists",
+                                            continuation_id=found["id"])
+                diverged = _continuation_binding_problem(
+                    conn, found, _get_pair(json.loads(member["frontmatter"]), "continuation_policy"),
+                    member["status"], json.loads(member["frontmatter"]), member["body"])
+                # A task that was approved, claimed or finished legitimately differs in content from the
+                # draft; only a broken membership or binding is reported on a retry.
+                if diverged and diverged != "continuation_fingerprint_diverged":
+                    raise ContinuationError(diverged, "the prepared task no longer matches its binding",
+                                            continuation_id=found["id"], task_id=found["task_id"])
                 return _continuation_ids(conn, found, created=False)
             task_id, continuation_id = str(uuid.uuid4()), str(uuid.uuid4())
             policy = dict(wait, continuation_id=continuation_id)
@@ -3313,6 +3335,9 @@ class Session(_ContinuationMixin):
         fields = list(fields)
         for key, value in fields:
             _check_field(key, value)
+        if any(key == "continuation_policy" for key, _ in fields):
+            raise ContinuationError("continuation_policy_immutable",
+                                    "continuation_policy is written by preparation, not by task creation")
         pairs = [[k, f" {v}" if v != "" else ""] for k, v in fields]
         _check_unique(pairs)
         declared = value_of(_get_pair(pairs, "id")) or None   # an empty id is no id
@@ -4030,6 +4055,9 @@ class Session(_ContinuationMixin):
     def task_unset(self, task_id: str, key: str) -> None:
         if key in ("status", "id"):
             raise StateError(f"{key} is not removed directly")
+        if key == "continuation_policy":
+            raise ContinuationError("continuation_policy_immutable",
+                                    "continuation_policy is written by preparation, not removed")
         with _transaction(self.conn) as conn:
             row = conn.execute("SELECT status, frontmatter, body FROM tasks WHERE id = ?",
                                (task_id,)).fetchone()
@@ -4263,6 +4291,28 @@ class Session(_ContinuationMixin):
             pairs = json.loads(conn.execute("SELECT frontmatter FROM tasks WHERE id = ?",
                                             (task_id,)).fetchone()["frontmatter"])
             return _field(pairs, "notify_run") or ""
+
+    def continuation_fail_broken(self, task_id: str) -> Optional[str]:
+        """An active member whose binding broke after admission can never run: move it to error so it
+        stops holding capacity until its lease runs out. Returns the stable code it was failed with,
+        or None when the task is not an active member with a broken binding (nothing changes)."""
+        with _transaction(self.conn) as conn:
+            row = conn.execute("SELECT status, frontmatter, body FROM tasks WHERE id = ?",
+                               (task_id,)).fetchone()
+            if row is None or row["status"] != "active":
+                return None
+            code = _continuation_reason(conn, task_id, "active", json.loads(row["frontmatter"]),
+                                        row["body"], stage="run")
+            if not code:
+                return None
+            suffix = ("## Execution Error\n- provider_attempted: unknown\n"
+                      f"- error_code: {code}\n- error: the continuation binding broke after admission; "
+                      "it was not run again\n")
+            _move(conn, task_id, "error", "continuation_broken",
+                  rewrite_body=lambda body: body.rstrip("\n") + "\n\n" + suffix.strip("\n") + "\n",
+                  fields={"failure_code": code})
+            _audit(conn, "continuation_broken", task_id=task_id, code=code)
+            return code
 
     def task_await(self, task_id: str, child_ids: Iterable[str],
                    token: Optional[str] = None) -> None:

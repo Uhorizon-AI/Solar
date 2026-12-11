@@ -78,6 +78,13 @@ authorizes it. A generic exact-scope grant, a forged id or caller fields (actor,
 not. It is not in the operator channel (`solar approve`) and has no fallback: without native
 elicitation it is refused.
 
+Trust boundary: "native" is a property of the server's own elicitation callback, recorded as a field
+of the grant file. Grant files live in a directory the same OS user can write, exactly like every
+other Solar approval, so a process running as that user with write access to it could mint one. The
+control separates the agent's tool surface from the human's form; it does not defend against code
+already running with the user's own file permissions. Binding the grants with a per-runtime secret is
+a possible later hardening and is not part of this change.
+
 The form text is built from one consistent, validated read snapshot (closed before the form): the outcome, proposal digest, task fingerprint and
 expected revision. Preflight and the final write transaction both check identity, revisions,
 binding, a pre-claim task state and the deadline; no transaction is open while a human decides.

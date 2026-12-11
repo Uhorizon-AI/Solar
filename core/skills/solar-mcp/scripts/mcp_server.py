@@ -469,7 +469,7 @@ def handle(message: dict, confirm=None) -> dict | None:
                                     "refuses on its own. Omit approval_id to request native client "
                                     "confirmation of that exact call. Never ask users to manage IDs or "
                                     "self-grant through shell. Editing or scheduling a task never queues "
-                                    "it. Clients without elicitation need a trusted host/operator approval path."))
+                                    "it. Clients without elicitation need a trusted host/operator approval path, except continuation.resolve, which is refused without a native form."))
     elif method in ("notifications/initialized", "notifications/cancelled"):
         return None
     elif method == "ping":

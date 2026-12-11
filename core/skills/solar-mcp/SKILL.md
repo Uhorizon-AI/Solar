@@ -72,7 +72,7 @@ running as they did.
    `task.authorize_run` when they agree. The wait shows `waiting_since` and `waiting_expires_at` in the task list and
    the task; unauthorized, it ends on its own (a one-off task goes back to draft, a recurring one skips that run)
    and the configured chat is told when it begins and when it ends.
-3. `task.authorize_run`, `continuation.resolve`, `async_execution.*` and `telegram.send`: call `solar_execute` without `approval_id`.
+3. `task.authorize_run`, `continuation.resolve` (native form only, see step 4), `async_execution.*` and `telegram.send`: call `solar_execute` without `approval_id`.
    On clients advertising MCP form elicitation, the runtime presents a compact summary of the exact
    operation for confirmation, creates the approval and executes internally. Do not ask the user to
    create or copy an identifier, and do not ask for conversational confirmation right before that prompt.

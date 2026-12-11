@@ -54,6 +54,16 @@ def tamper(store, task_id, key, value):
         solar_state._write_task(conn, task_id, task["status"], pairs, task["body"], insert=False)
 
 
+def drop_policy(store, task_id):
+    """What a legacy or tampered row looks like: the field is gone but the row remains. The public
+    API refuses to do this (see the immutability tests)."""
+    with solar_state._transaction(store.conn) as conn:
+        task = store.task_get(task_id)
+        pairs = task["frontmatter"]
+        solar_state._drop_pair(pairs, "continuation_policy")
+        solar_state._write_task(conn, task_id, task["status"], pairs, task["body"], insert=False)
+
+
 def decision(store, task_id, outcome="approve", key="decision-1", **over):
     seen = store.continuation_view(task_id)
     args = dict(task_id=task_id, outcome=outcome, request_key=key,
@@ -345,7 +355,7 @@ def test_removing_the_policy_blocks_queue_and_claim_but_the_row_still_binds(stor
     made = approved(store)
     task_id = made["task_id"]
     store.task_return_to_draft(task_id, expected_row_version=store.task_get(task_id)["row_version"])
-    store.task_unset(task_id, "continuation_policy")
+    drop_policy(store, task_id)
     assert store.continuation_member(task_id)
     blocked(store, task_id, "continuation_policy_removed")
     store.conn.execute("UPDATE tasks SET status = 'queued' WHERE id = ?", (task_id,))
@@ -627,7 +637,7 @@ def test_continuation_failures_do_not_enter_review_input_recovery(store, monkeyp
     called = []
     monkeypatch.setattr(solar_state.Session, "task_reprepare", lambda *a, **k: called.append(a))
     approval = {k: store.task_field(task_id, k) for k in solar_state.APPROVAL_KEYS}
-    store.task_unset(task_id, "continuation_policy")
+    drop_policy(store, task_id)
     with pytest.raises(ContinuationInvariantBroken) as caught:
         store.execution_snapshot(task_id, claimed["token"])
     assert caught.value.code == "continuation_policy_removed" and not called
@@ -927,3 +937,49 @@ def test_concurrent_resolution_claim_cancellation_and_expiry(ready, workspace, m
             assert count == marked == 0
         if marked:
             assert opened.continuation_view(made["task_id"])["state"] == "approved"
+
+
+def test_public_unset_and_create_refuse_the_binding_field(store):
+    task_id = prepare(store)["task_id"]
+    before = store.task_export(task_id)
+    with pytest.raises(ContinuationError) as caught:
+        store.task_unset(task_id, "continuation_policy")
+    assert caught.value.code == "continuation_policy_immutable"
+    assert store.task_export(task_id) == before
+    forged = store.task_field(task_id, "continuation_policy")
+    for status in ("draft", "queued"):
+        with pytest.raises(ContinuationError) as caught:
+            store.task_create([("title", '"forged"'), ("continuation_policy", forged)], status=status)
+        assert caught.value.code == "continuation_policy_immutable"
+    assert store.conn.execute("SELECT COUNT(*) FROM tasks").fetchone()[0] == 1
+
+
+def test_an_identical_retry_does_not_hide_a_diverged_draft(store):
+    first = prepare(store)
+    tamper(store, first["task_id"], "continuation_policy", solar_state._canonical_json(dict(
+        solar_state.parse_continuation_policy(store.task_field(first["task_id"], "continuation_policy")),
+        proposal_digest="b" * 64)))
+    with pytest.raises(ContinuationError) as caught:
+        prepare(store)
+    assert caught.value.code == "continuation_binding_diverged"
+
+
+def test_the_marker_is_never_written_over_a_broken_binding_or_twice(store):
+    task_id = approved(store)["task_id"]
+    drop_policy(store, task_id)
+    with solar_state._transaction(store.conn) as conn:
+        assert solar_state._continuation_consume(conn, task_id) == "continuation_policy_removed"
+    assert store.conn.execute("SELECT first_claim_at FROM continuations").fetchone()[0] is None
+
+
+def test_an_active_member_with_a_broken_binding_is_failed_and_frees_its_reservation(store):
+    task_id = approved(store)["task_id"]
+    assert store.task_claim_detail(task_id, "w")["claimed"]
+    assert store.continuation_fail_broken(task_id) is None               # healthy: nothing changes
+    assert store.task_status(task_id) == "active"
+    drop_policy(store, task_id)
+    assert store.continuation_fail_broken(task_id) == "continuation_policy_removed"
+    task = store.task_get(task_id)
+    assert task["status"] == "error" and "error_code: continuation_policy_removed" in task["body"]
+    assert store.conn.execute("SELECT COUNT(*) FROM execution_reservations").fetchone()[0] == 0
+    assert store.continuation_fail_broken(task_id) is None               # already terminal

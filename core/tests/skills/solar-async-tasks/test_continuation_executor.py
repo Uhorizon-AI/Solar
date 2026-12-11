@@ -56,6 +56,14 @@ def _run(env, task_id, token):
     return run
 
 
+def _drop_policy(store, task_id):
+    with solar_state._transaction(store.conn) as conn:
+        task = store.task_get(task_id)
+        pairs = task["frontmatter"]
+        solar_state._drop_pair(pairs, "continuation_policy")
+        solar_state._write_task(conn, task_id, task["status"], pairs, task["body"], insert=False)
+
+
 def _approval(store, task_id):
     return {key: store.task_field(task_id, key) for key in solar_state.APPROVAL_KEYS}
 
@@ -64,7 +72,7 @@ def _approval(store, task_id):
 def test_a_broken_membership_fails_with_its_own_reason_and_changes_no_approval(tmp_path, strip_legacy_fields):
     task_id, token, env = _admitted(tmp_path)
     with solar_state.session() as store:
-        store.task_unset(task_id, "continuation_policy")
+        _drop_policy(store, task_id)
         if strip_legacy_fields:
             # An imported or legacy-shaped task: none of the fields that used to trigger validation.
             for key in solar_state.APPROVAL_KEYS:

@@ -77,7 +77,8 @@ characters, followed by the original length; edit diffs list changed lines (remo
 quota) with the window starting at the first difference. `telegram.send` text is
 never truncated or reflowed. If a renderer fails, a plain fallback lists the
 operation name and its readable fields, without identifiers or row versions. The approval still binds the full
-arguments, workspace, row version, expiry and single use.
+arguments, workspace, row version, expiry and single use. `continuation.resolve` never falls back to a
+generic form: if its persisted presentation cannot be rendered, no form or grant is issued.
 
 Limits: Solar controls the text, not the client's modal size, scrolling or
 buttons; the form is the one `approve` checkbox the protocol defines. Client
