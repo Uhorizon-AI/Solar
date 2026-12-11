@@ -975,12 +975,21 @@ def main() -> int:
         # A removed profile must not fall through to the interactive command.
         # Pre-reservation active legacy tasks with no approval/input fields retain
         # their historical path; every standing approval is revalidated here.
-        must_validate = any(store.task_field(task_id, key) for key in
-                            ("approved_digest", "execution_profile", "review_input_digest", "review_input_manifest"))
+        # A bound task (issue #209) is validated whichever fields it carries: durable membership,
+        # either half of it, triggers the check even where the legacy fields are all missing.
+        must_validate = store.continuation_member(task_id) or any(
+            store.task_field(task_id, key) for key in
+            ("approved_digest", "execution_profile", "review_input_digest", "review_input_manifest"))
+        continuation_broken = None
         try:
             snapshot = store.execution_snapshot(task_id, _token()) if must_validate else None
         except solar_state.StaleToken:
             raise
+        except solar_state.ContinuationInvariantBroken as exc:
+            # Its own stable reason, never the review-input recovery: the task is not reprepared and
+            # no approved_* field changes. It stays nonexecutable until someone recovers it explicitly.
+            snapshot = None
+            continuation_broken = exc
         except solar_state.ReviewInputsInvalid:
             # Only an approval that no longer holds sends the task back to preparation. A busy or
             # unavailable base (a cutover, an update) propagates: it must never withdraw a human approval.
@@ -988,6 +997,12 @@ def main() -> int:
             invalid_snapshot = True
         else:
             invalid_snapshot = False
+        if continuation_broken is not None:
+            invalid_snapshot = False
+    if continuation_broken is not None:
+        mark_task_error(task_file, task_id, title, None, continuation_broken.code,
+                        "The continuation this task is bound to is not valid for execution.", log_file)
+        return 1
     if invalid_snapshot:
         with solar_state.session() as store:
             task = store.task_get(task_id)

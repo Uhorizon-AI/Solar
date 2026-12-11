@@ -1,0 +1,66 @@
+# Task spec: one task with a versioned human-decision wait
+
+**Triage level:** standard
+**Date:** 2026-12-11
+**Status:** implemented; PR review and CI pending
+
+## Objective
+
+Prepare one ordinary one-off draft task and its human-decision wait atomically and idempotently. Approving the exact proposal permits the existing task approval/queue flow; it does not replace execution consent. The first claim consumes the decision permanently.
+
+## Scope
+
+- Additive state schema v10: continuation binding, canonical preparation fingerprint, durable decision receipts and first-claim marker.
+- MCP preparation, native-only resolution, exact read-only receipt recovery and passive read surfaces.
+- Guards for approval, claims, imports, generic transitions, setters, adoption and execution; independent continuation errors outside review-input recovery.
+- A consistent read snapshot binds the native form's displayed action to the validated proposal. It ends before human interaction; unavailable presentation never falls back to a generic form.
+- Disposable regression tests, contracts, skill documentation and changelog.
+- Excluded: signals, planning, business adapters, notifications, remote/operator resolution, mandatory coordinator, project hierarchy, real runtime migration and installation.
+
+## Acceptance criteria
+
+The complete issue body is canonical: [#209](https://github.com/Uhorizon-AI/Solar/issues/209), updated 2026-12-11T09:50:46Z. Body SHA256: `9b829951c32e94a72a492d8342e23942078c8ea46d0b8b5964296f53a52df044`.
+
+| Issue criteria | Coverage |
+|---|---|
+| 1–3 | One BEGIN IMMEDIATE for task, binding, event and audit; unique occurrence/task keys and FK; closed canonical fingerprint; owner/physical planet identity; fault injection, concurrent retries, completion retries and aliases. |
+| 4–6 | Draft preparation; separate business/content/run consent; native provenance only; rejection/dismissal, forged/generic grants and stale payload tests; durable exact receipt lookup without grant replay. |
+| 7 | Bidirectional membership; unsupported edits/transitions and invalid queued/active imports refused; persisted corruption blocks queue, claim, adoption and executor. Legacy digest golden retained. |
+| 8–10 | Shared named/automatic guards; fresh clock after SQLite write-lock contention and immediately before consumption; resolution/claim/cancel/expiry races; claim/reservation/marker rollback; no renewed admission after release/requeue; supported active adoption; expired drain target cannot starve independent work. |
+| 11–12 | Dedicated executor invariant exception; membership validates legacy-shaped active tasks; no review-input reprepare or consent withdrawal; public discovery/native decision/ordinary authorization/both claims/completion tested. Synthetic Router prevents model calls under regression. |
+| 13 | Passive condition/reason, exact references, next owner, wait age and opaque attention reference; no notification/inbox adapter. |
+| 14–15 | Additive transactional schema migration with backup; prior-code refusal; actual pinned v9 entrypoint validation; updated old-schema fixtures; legacy/children/resources/cancellation/router/client regressions. |
+
+## Checks to run
+
+Use the repository's isolated test runner and disposable workspace/runtime fixtures.
+
+```bash
+uv run --project core/tests python -m pytest core/tests/skills/solar-state/test_continuation.py core/tests/skills/solar-mcp/test_continuation_operations.py core/tests/skills/solar-async-tasks/test_continuation_executor.py core/tests/skills/solar-mcp/test_approval_text.py core/tests/skills/solar-mcp/test_confirmation.py -q
+python3 core/skills/solar-skill-creator/scripts/package_skill.py core/skills/solar-state /tmp
+python3 core/skills/solar-skill-creator/scripts/package_skill.py core/skills/solar-mcp /tmp
+python3 core/skills/solar-skill-creator/scripts/package_skill.py core/skills/solar-async-tasks /tmp
+git diff --check
+```
+
+## References
+
+- Repository policy: `CONTRIBUTING.md`.
+- Runtime contract: `core/docs/continuation-contract.md`.
+- Canonical issue: #209. Internal origin: SLT-029.
+- Inspected base: `16dadb8737af1104acbc29ceee0bc56674e8c9c0`.
+
+## Completion evidence
+
+- Final focused state/MCP/executor and native presentation regression: **174 passed**. Includes concurrent edit/restore presentation and language/checkbox/footer failures.
+- Wider state/MCP/async/router/client-update run: **3059 passed, 2 failed, 4 skipped, 34 subtests passed**. This run preceded the final presentation correction, which the focused run revalidated.
+- One wider failure (`test_locks_stay_in_runtime`) was caused by the harness's inherited explicit runtime override; it passed on both the change and clean base with the runner's normal environment convention.
+- The other (`test_finish_cursor_launch_mkdirs_under_the_os_write_guard`) fails identically on the change and clean base with `cursor_state_mkdir_denied`; host validation remains pending. No sandbox configuration was changed.
+- Packaging all three modified skills, whitespace checks and client sync passed. Sync used a disposable workspace/runtime, runtime guard, mock launchctl and mock process table.
+- Actual pinned v9 read/write entrypoints refused schema v10. Clones without that Git object skip this check unless `SOLAR_REQUIRE_PRIOR_REV=1` requires it.
+- Earlier independent reviews found transition/import/setter/presentation and migration-fixture defects. Corrections were applied and tested. The last consistent-presentation snapshot fix still requires independent PR review; prior approvals do not attest it.
+- No installation or real runtime migration has occurred. CI and reviews must validate the published PR SHA before integration.
+
+## Limitations
+
+Admission is use-once, not exactly-once business effects. Recovery requires inspecting prior effects, retiring old work and a new authored step_id. Native elicitation is mandatory. Downgrading code is not data rollback. Later SHA installation needs separate authorization and disposable backup/migration/restart validation first.

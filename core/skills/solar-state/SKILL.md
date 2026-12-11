@@ -229,6 +229,16 @@ on macOS use the whole physical workspace; narrower scopes are refused. See the
 records one synthesis attempt after terminal children. See the
 [restricted review contract](../../docs/restricted-review-profile.md).
 
+## Continuation (issue #209)
+
+`Session.continuation_prepare` stores one draft task and its wait in a single
+`BEGIN IMMEDIATE` transaction (`_insert_on`, never a nested `task_create`);
+`continuation_resolve` records the decision and its receipt together;
+`continuation_view` and `continuation_receipt` are read-only. The first claim writes a
+durable marker with the move to `active` (`_continuation_consume`), and claims, queue
+approval, requeue, adoption and `execution_snapshot` share `_continuation_reason`. Contract:
+[continuation](../../docs/continuation-contract.md). Schema v10.
+
 ## Repository review profile
 
 `repository_readonly_v1` explores a private copy of an approved Git commit through

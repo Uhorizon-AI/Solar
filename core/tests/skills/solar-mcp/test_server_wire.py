@@ -112,7 +112,7 @@ def test_the_tool_schemas_are_closed(solar_env):
         listed = {row["name"]: row for row in probe.request("tools/list")["result"]["tools"]}
     expected = {
         "solar_search": ({"scope"}, {"scope", "query", "limit", "preferred_namespace", "state",
-                                     "task_id", "view", "section", "uri"}),
+                                     "task_id", "view", "section", "decision_key", "uri"}),
         "solar_docs": ({"id"}, {"id", "revision", "reference", "section", "full"}),
         "solar_execute": ({"operation", "arguments"}, {"operation", "arguments", "approval_id"}),
     }

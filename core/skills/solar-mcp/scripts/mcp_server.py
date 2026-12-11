@@ -78,7 +78,8 @@ TOOLS = {
             "scope=operations: what solar_execute can run, with authority and summary. "
             "scope=resources: the open solar:// resources (uri reads one). "
             "scope=tasks: list/filter tasks (query, state, limit), or one task with task_id and "
-            "view=detail|instructions|config|status|result|error|history|usage (default detail). "
+            "view=detail|instructions|config|status|result|error|history|usage|continuation (default detail; "
+            "continuation shows the human-decision wait and, with decision_key, its exact receipt). "
             "Task reads return row_version, which mutating operations require."),
         inputSchema=dict(type="object", properties=dict(
             scope=dict(type="string", enum=_SCOPES),
@@ -89,6 +90,9 @@ TOOLS = {
             task_id=_ID,
             view=dict(type="string", enum=_VIEWS),
             section=dict(type="string", maxLength=200, description="Exact section title (view=instructions)."),
+            decision_key=dict(type="string", minLength=1, maxLength=80,
+                              description="Decision request key of a continuation (view=continuation): "
+                                          "reads its exact receipt, read-only."),
             uri=dict(type="string", maxLength=100)),
             required=["scope"], additionalProperties=False)),
     "solar_docs": dict(
@@ -111,11 +115,11 @@ TOOLS = {
         description=(
             "Run one registered operation: task.create, task.update, task.schedule, task.approve, "
             "task.authorize_run, task.return_to_draft, task.cancel, task.requeue, task.wait, "
-            "task.archive, async_execution.propose, async_execution.apply, telegram.send, browser.probe, browser.read, action.run. "
+            "task.archive, continuation.prepare, continuation.resolve, async_execution.propose, async_execution.apply, telegram.send, browser.probe, browser.read, action.run. "
             "Each has its own "
             "strict arguments, authority and approval; see solar_docs id=operation:<name>. "
             "Task lifecycle operations run on the client's own tool permission (no form). "
-            "task.authorize_run, async_execution.* and telegram.send ask the user for native confirmation "
+            "task.authorize_run, continuation.resolve, async_execution.* and telegram.send ask the user for native confirmation "
             "of this exact operation and arguments: omit approval_id. Editing or scheduling never queues "
             "a task; only task.approve or task.create with queue true does, and a task the executor does "
             "not confine then waits for task.authorize_run. To ask another AI client a question, use "
@@ -254,10 +258,10 @@ _SEARCH_KEYS = {
     "docs": {"scope", "query", "limit"},
     "operations": {"scope", "query", "limit"},
     "resources": {"scope", "uri"},
-    "tasks": {"scope", "query", "limit", "state", "task_id", "view", "section"},
+    "tasks": {"scope", "query", "limit", "state", "task_id", "view", "section", "decision_key"},
 }
 _TASK_LIST_KEYS = {"query", "limit", "state"}
-_TASK_ONE_KEYS = {"task_id", "view", "section"}
+_TASK_ONE_KEYS = {"task_id", "view", "section", "decision_key"}
 
 
 def _search_problem(arguments: dict) -> str | None:
@@ -271,8 +275,10 @@ def _search_problem(arguments: dict) -> str | None:
     if scope == "tasks":
         if "task_id" in arguments and set(arguments) & _TASK_LIST_KEYS:
             return "arguments: task_id reads one task; query, limit and state list tasks"
-        if "task_id" not in arguments and set(arguments) & {"view", "section"}:
-            return "arguments: view and section need task_id"
+        if "task_id" not in arguments and set(arguments) & {"view", "section", "decision_key"}:
+            return "arguments: view, section and decision_key need task_id"
+        if "decision_key" in arguments and arguments.get("view") != "continuation":
+            return "arguments.decision_key: applies only to view=continuation"
     return None
 
 
@@ -304,7 +310,7 @@ def _do_search(arguments: dict) -> dict:
         return dict(uri=uri, contents=reader())
     if "task_id" in arguments:
         return task_views.view_task(arguments["task_id"], arguments.get("view", "detail"),
-                                    arguments.get("section", ""))
+                                    arguments.get("section", ""), decision_key=arguments.get("decision_key", ""))
     return task_views.find_tasks(arguments.get("query", ""), arguments.get("state", ""),
                                  arguments.get("limit", 10))
 
@@ -498,22 +504,25 @@ def handle(message: dict, confirm=None) -> dict | None:
             if problem:
                 return _error(request_id, -32602, f"Invalid tool arguments: {problem}")
             if op.authority == A2 and not op.client_consent:
-                if op.pre_confirm:
-                    try:
+                try:
+                    if op.pre_confirm:
                         op.pre_confirm(inner)
-                    except OperationError as exc:
-                        trace = uuid.uuid4().hex[:12]
-                        verdict = mcp_gate.Verdict(False, exc.code, str(exc), op.authority, op.name,
-                                                   [dict(check="pre_confirmation", value=False)])
-                        mcp_gate.record(verdict, inner, trace, via=name)
-                        mcp_gate.record_outcome(op.name, trace, False, exc.code, "pre-confirmation: " + str(exc))
-                        payload = dict(error=str(exc)[:500], code=exc.code, operation=op.name,
-                                       trace_id=trace, verdict=verdict.as_dict(), **exc.details)
-                        return dict(jsonrpc="2.0", id=request_id,
-                                    result=dict(content=_text(payload), isError=True))
-                if confirm(op.name, inner, request_id):
+                    accepted = confirm(op.name, inner, request_id)
+                except OperationError as exc:
+                    trace = uuid.uuid4().hex[:12]
+                    verdict = mcp_gate.Verdict(False, exc.code, str(exc), op.authority, op.name,
+                                               [dict(check="pre_confirmation", value=False)])
+                    mcp_gate.record(verdict, inner, trace, via=name)
+                    mcp_gate.record_outcome(op.name, trace, False, exc.code, "pre-confirmation: " + str(exc))
+                    payload = dict(error=str(exc)[:500], code=exc.code, operation=op.name,
+                                   trace_id=trace, verdict=verdict.as_dict(), **exc.details)
+                    return dict(jsonrpc="2.0", id=request_id,
+                                result=dict(content=_text(payload), isError=True))
+                if accepted:
                     import mcp_approve
-                    granted = mcp_approve.grant(op.name, inner, CONFIRMATION_TIMEOUT, "client elicitation: explicit confirmation")
+                    granted = mcp_approve.grant(op.name, inner, CONFIRMATION_TIMEOUT,
+                                                "client elicitation: explicit confirmation",
+                                                provenance=mcp_gate.NATIVE_PROVENANCE)
                     arguments["approval_id"] = granted["approval_id"]
         payload, is_error = call_tool(name, arguments)
         result = dict(content=_text(payload), isError=is_error)

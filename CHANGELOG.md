@@ -6,6 +6,9 @@ The format is based on Keep a Changelog.
 
 ## [Unreleased]
 
+### Added
+- continuation (#209): opt-in preparation of ONE ordinary one-off draft task together with a versioned human-decision wait (`continuation.prepare`), a local native-confirmation decision with recoverable receipts (`continuation.resolve`, `solar_search` `view=continuation`), queue and claim guards, a durable use-once first-claim marker and passive read surfaces. Schema v10 is additive and backed up; code that speaks v9 refuses it. The decision never creates, approves, queues or runs a task and is not run authorization. See `core/docs/continuation-contract.md`.
+
 ## [0.66.1] - 2026-12-05
 
 ### Fixed

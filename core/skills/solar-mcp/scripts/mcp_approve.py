@@ -22,7 +22,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import mcp_gate
 
 
-def grant(tool: str, arguments: dict, ttl: int, note: str) -> dict:
+def grant(tool: str, arguments: dict, ttl: int, note: str, provenance: str | None = None) -> dict:
     approval_id = uuid.uuid4().hex[:16]
     record = dict(
         approval_id=approval_id, tool=tool, arguments=arguments,
@@ -30,6 +30,8 @@ def grant(tool: str, arguments: dict, ttl: int, note: str) -> dict:
         granted_at=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
         expires_at=time.time() + ttl, ttl_seconds=ttl, note=note, consumed_at=None,
     )
+    if provenance:
+        record["provenance"] = provenance
     folder = mcp_gate.approvals_dir()
     folder.mkdir(parents=True, exist_ok=True)
     fd = os.open(folder / f"{approval_id}.json", os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)

@@ -330,6 +330,42 @@ MIGRATIONS += ("""
     INSERT OR IGNORE INTO transitions (from_status, to_status) VALUES ('error', 'draft')
 """,)
 
+# v10 (issue #209): one task prepared together with a versioned human-decision wait. Additive: no
+# existing table or row changes. Code that speaks v9 refuses a v10 base (`_open_ready`), so it
+# cannot claim a task whose admission now depends on these rows.
+MIGRATIONS += ("""
+    CREATE TABLE continuations (
+        id TEXT PRIMARY KEY,
+        task_id TEXT NOT NULL UNIQUE REFERENCES tasks(id),
+        workspace_id TEXT NOT NULL,
+        workspace_path TEXT NOT NULL,
+        planet_path TEXT NOT NULL,
+        work_ref TEXT NOT NULL,
+        step_id TEXT NOT NULL,
+        prep_fingerprint TEXT NOT NULL,
+        task_fingerprint TEXT NOT NULL,
+        proposal_ref TEXT NOT NULL,
+        proposal_digest TEXT NOT NULL,
+        claim_before TEXT,
+        escalation_ref TEXT,
+        revision INTEGER NOT NULL DEFAULT 1,
+        state TEXT NOT NULL DEFAULT 'waiting' CHECK (state IN ('waiting', 'approved', 'rejected')),
+        created_at TEXT NOT NULL,
+        resolved_at TEXT,
+        first_claim_at TEXT,
+        UNIQUE (workspace_id, planet_path, work_ref, step_id)
+    );
+    CREATE TABLE continuation_receipts (
+        continuation_id TEXT NOT NULL UNIQUE REFERENCES continuations(id),
+        request_key TEXT NOT NULL,
+        payload_fingerprint TEXT NOT NULL,
+        outcome TEXT NOT NULL CHECK (outcome IN ('approve', 'reject')),
+        recorded_at TEXT NOT NULL,
+        receipt TEXT NOT NULL,
+        PRIMARY KEY (continuation_id, request_key)
+    )
+""",)
+
 SCHEMA_VERSION = len(MIGRATIONS)
 
 
@@ -393,6 +429,20 @@ class ProposalChanged(PolicyInvalid):
 
 class ProposalMissing(PolicyInvalid):
     """There is no proposal file to apply."""
+
+
+class ContinuationError(StateError):
+    """A continuation (issue #209) refusal with a stable `code`. It is deliberately not a
+    `ReviewInputsInvalid`: a business-wait failure must never enter review-input recovery."""
+
+    def __init__(self, code: str, message: Optional[str] = None, **details):
+        super().__init__(message or code)
+        self.code = code
+        self.details = details
+
+
+class ContinuationInvariantBroken(ContinuationError):
+    """The executor found a bound task whose continuation invariant no longer holds."""
 
 
 class ProposalPublishedUnaudited(Exception):
@@ -1158,12 +1208,15 @@ MATERIAL_KEYS = (
     # others: a task that does not declare it hashes as before, and one that does cannot change it
     # without a new approval.
     "state_home",
+    # Issue #209: the immutable binding to a human-decision wait. Optional and never "empty means
+    # undeclared": a task without it hashes as before, and an explicitly empty value is invalid.
+    "continuation_policy",
 )
 # Optional keys whose empty value means "not declared" (a cleared state home hashes as if it never existed).
 EMPTY_IS_UNDECLARED = frozenset({"state_home"})
 OPTIONAL_MATERIAL_KEYS = frozenset({
     "access_policy", "subtask_policy", "execution_profile",
-    "review_input_digest", "review_input_manifest", "state_home",
+    "review_input_digest", "review_input_manifest", "state_home", "continuation_policy",
 })
 
 # What an approval leaves in the frontmatter. `approved_definition` is the
@@ -1608,7 +1661,8 @@ NOTIFY_RUN_KEYS = ("notify_delivered", "notify_delivered_run", "notify_status", 
 def _move(conn: sqlite3.Connection, task_id: str, to_status: str, actor: Optional[str],
           *, rewrite_body: Optional[Callable[[str], str]] = None,
           fields: Optional[dict] = None, drop: Iterable[str] = (),
-          extra: Optional[dict] = None, handoff: bool = False) -> str:
+          extra: Optional[dict] = None, handoff: bool = False,
+          continuation_admitted: bool = False) -> str:
     """One allowed transition. The caller already holds the transaction.
 
     Becoming active takes a reservation (and is refused when it does not fit); leaving
@@ -1624,6 +1678,18 @@ def _move(conn: sqlite3.Connection, task_id: str, to_status: str, actor: Optiona
         raise TransitionRefused(f"{current} -> {to_status} is not an allowed transition")
     pairs = json.loads(row["frontmatter"])
     body = rewrite_body(row["body"]) if rewrite_body is not None else row["body"]
+    if to_status == "queued" and current != "active":
+        blocked = _continuation_reason(conn, task_id, current, pairs, body, stage="queue")
+        if blocked:
+            raise ContinuationError(blocked)
+        member = conn.execute("SELECT 1 FROM continuations WHERE task_id = ?", (task_id,)).fetchone()
+        if member and current in ("draft", "planned") and not (fields or {}).get("approved_digest"):
+            raise ContinuationError("continuation_requires_approval", "use task_approve to queue this task")
+    if to_status == "active" and current != "active" and not continuation_admitted:
+        # Every way into `active` for a bound task goes through the claim that consumed its decision.
+        if conn.execute("SELECT 1 FROM continuations WHERE task_id = ?", (task_id,)).fetchone() or \
+                _get_pair(pairs, "continuation_policy") is not None:
+            raise ContinuationError("continuation_requires_claim", f"{task_id} cannot start: use a claim")
     if to_status == "active" and current != "active":
         # Each run notifies on its own: what the previous run's notice recorded must not silence this one.
         for key in NOTIFY_RUN_KEYS:
@@ -1845,7 +1911,8 @@ def parse_subtask_policy(raw: Any) -> Optional[dict]:
 
 def canonical_policy_text(key: str, raw: Any) -> str:
     """The one stored spelling of `access_policy` / `subtask_policy` (raises when invalid)."""
-    parser = parse_access_policy if key == "access_policy" else parse_subtask_policy
+    parser = {"access_policy": parse_access_policy,
+              "continuation_policy": parse_continuation_policy}.get(key, parse_subtask_policy)
     parsed = parser(raw)
     if parsed is None:
         raise FormatError(f"{key} is empty")
@@ -1855,7 +1922,7 @@ def canonical_policy_text(key: str, raw: Any) -> str:
 def _canonical_material(key: str, value: Optional[str]) -> Optional[str]:
     """What the digest holds for an optional key: the policies in canonical JSON. A value
     that does not validate is hashed as written; approval and claim refuse it separately."""
-    if key in ("access_policy", "subtask_policy") and value is not None:
+    if key in ("access_policy", "subtask_policy", "continuation_policy") and value is not None:
         try:
             return canonical_policy_text(key, value)
         except FormatError:
@@ -1865,7 +1932,7 @@ def _canonical_material(key: str, value: Optional[str]) -> Optional[str]:
 
 def validate_material(pairs: list[list[str]]) -> None:
     """Refuse an approval whose new material keys do not validate."""
-    for key in ("access_policy", "subtask_policy"):
+    for key in ("access_policy", "subtask_policy", "continuation_policy"):
         raw = _get_pair(pairs, key)
         if raw is not None:
             canonical_policy_text(key, value_of(raw))
@@ -2425,6 +2492,10 @@ def _execution_snapshot(conn, task_id, token, profile=None):
     if not row or row["status"] != "active" or not reservation or not token or reservation[0] != token:
         raise StaleToken("execution identity is not current")
     pairs = json.loads(row["frontmatter"])
+    blocked = _continuation_reason(conn, task_id, "active", pairs, row["body"], stage="run")
+    if blocked:
+        # Its own error, outside the review-input recovery: nothing is reprepared or withdrawn.
+        raise ContinuationInvariantBroken(blocked, f"{task_id}: {blocked}")
     if (approval_state(pairs, row["body"]) or _provenance_problem(conn, task_id)
             or conn.execute("SELECT 1 FROM cancellation_requests WHERE task_id = ?", (task_id,)).fetchone()):
         raise ReviewInputsInvalid("review_input_mismatch")
@@ -2633,6 +2704,11 @@ def _eligibility(conn, row, pairs: list[list[str]], moment: datetime, *, manual:
         return "cancellation_requested"
     if _blocked(conn, pairs):
         return "blocked_by_dependency"
+    # Issue #209: a bound task is admitted once, and only after its decision. Checked for manual
+    # and automatic claims alike, outside the scheduling branch below.
+    blocked = _continuation_reason(conn, task_id, row["status"], pairs, row["body"], stage="queue")
+    if blocked:
+        return blocked
     if not manual:
         if _batch_open(pairs) and _synthesis_started(pairs):
             return "subtask_synthesis_uncertain"
@@ -2704,11 +2780,521 @@ def _note_wait(conn, task_id: str, access: _Access, reason: str, policy: dict, *
                                                             else _occupancy(conn)) if item.task_id))
 
 
+# -- continuation: one prepared task and a versioned human-decision wait (issue #209) --------------
+#
+# A continuation binds ONE ordinary draft task to ONE exact proposal that a human must approve or
+# reject before the existing approval/queue path may run. It never creates, approves, queues or runs
+# a task: it only decides whether the existing task operations may proceed, and it admits the task
+# once. The task field `continuation_policy` and the row in `continuations` must agree; either half
+# alone is an invalid (blocked) task, never an ordinary one.
+
+CONTINUATION_VERSION = 1
+_CONTINUATION_KEYS = frozenset({"version", "continuation_id", "proposal_ref", "proposal_digest",
+                                "claim_before", "escalation_ref"})
+_REF_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/#@+=-]{0,199}$")
+# The closed set of authored task fields a preparation accepts. Nothing here can make the task a
+# schedule, a review, a question, a child, a parent or a task with a local executor.
+CONTINUATION_TASK_KEYS = ("object", "scope", "effect", "priority", "provider", "planet", "agent",
+                          "responsibility", "notify_when", "access_policy")
+# Declaring any of these makes the task something other than an ordinary one-off.
+_CONTINUATION_FORBIDDEN = ("executor", "local_command", "local_timeout", "execution_profile",
+                           "review_input_digest", "review_input_manifest", "subtask_policy",
+                           "state_home", "parent_task_id", "subtask_key")
+_CONTINUATION_PRE_CLAIM = ("draft", "planned")
+_continuation_fault: Optional[Callable[[str], None]] = None     # test seam: raise at a named point
+
+
+def _fault(point: str) -> None:
+    if _continuation_fault is not None:
+        _continuation_fault(point)
+
+
+def _continuation_now() -> datetime:
+    """The clock the deadline is read from. Always fresh; tests replace it."""
+    return datetime.now(timezone.utc)
+
+
+def continuation_time(value: Any) -> str:
+    """A UTC spelling of a timezone-aware ISO-8601 instant; anything else is invalid."""
+    if not isinstance(value, str) or not value.strip():
+        raise FormatError("continuation_policy.claim_before must be a timezone-aware ISO-8601 time")
+    try:
+        moment = datetime.fromisoformat(value.strip().replace("Z", "+00:00"))
+    except ValueError:
+        raise FormatError("continuation_policy.claim_before is not an ISO-8601 time") from None
+    if moment.tzinfo is None:
+        raise FormatError("continuation_policy.claim_before needs a time zone")
+    moment = moment.astimezone(timezone.utc)
+    return moment.strftime("%Y-%m-%dT%H:%M:%S.%fZ" if moment.microsecond else "%Y-%m-%dT%H:%M:%SZ")
+
+
+def _instant(text: str) -> datetime:
+    return datetime.fromisoformat(text.replace("Z", "+00:00"))
+
+
+def parse_continuation_policy(raw: Any) -> dict:
+    """The canonical continuation policy. Absent is the caller's business; present-but-empty or
+    null is invalid, never "undeclared". The policy holds no digest of the task that carries it."""
+    if raw is None or (isinstance(raw, str) and raw.strip() in ("", "null")):
+        raise FormatError("continuation_policy is empty")
+    data = _load_json_object(raw, "continuation_policy")
+    _closed(data, _CONTINUATION_KEYS, "continuation_policy")
+    if data.get("version") != CONTINUATION_VERSION or not _is_int(data.get("version")):
+        raise FormatError(f"continuation_policy.version must be {CONTINUATION_VERSION}")
+    out: dict[str, Any] = dict(version=CONTINUATION_VERSION)
+    for name in ("continuation_id", "proposal_ref"):
+        if not isinstance(data.get(name), str) or not _REF_RE.match(data[name]):
+            raise FormatError(f"continuation_policy.{name} is required and must be an opaque reference")
+        out[name] = data[name]
+    if not isinstance(data.get("proposal_digest"), str) or not _HEX64_RE.match(data["proposal_digest"]):
+        raise FormatError("continuation_policy.proposal_digest must be a sha256 digest")
+    out["proposal_digest"] = data["proposal_digest"]
+    if "claim_before" in data:
+        out["claim_before"] = continuation_time(data["claim_before"])
+    if "escalation_ref" in data:
+        if not isinstance(data["escalation_ref"], str) or not _REF_RE.match(data["escalation_ref"]):
+            raise FormatError("continuation_policy.escalation_ref must be an opaque reference")
+        out["escalation_ref"] = data["escalation_ref"]
+    return out
+
+
+def continuation_prep_input(fields: dict, title: str, instructions: str, proposal_ref: str,
+                            proposal_digest: str, claim_before: Optional[str],
+                            escalation_ref: Optional[str]) -> dict:
+    """The closed input of the preparation fingerprint P: the authored task fields in their stored
+    spelling, the instruction definition and the immutable wait configuration. No generated id,
+    timestamp, approval metadata or mutable execution field can be part of it."""
+    # The planet is identity (part of the occurrence key), not content: an alias of the same physical
+    # planet must retry to the same pair.
+    authored = {key: value for key, value in fields.items() if key != "planet"}
+    return dict(version=CONTINUATION_VERSION,
+                task=dict(sorted(dict(authored, title=json.dumps(title, ensure_ascii=False)).items())),
+                instructions=instructions.rstrip(),
+                proposal=dict(ref=proposal_ref, digest=proposal_digest, claim_before=claim_before,
+                              escalation_ref=escalation_ref))
+
+
+def continuation_prep_fingerprint(prep_input: dict) -> str:
+    return hashlib.sha256(_canonical_json(prep_input).encode("utf-8")).hexdigest()
+
+
+def _continuation_payload_fingerprint(continuation_id: str, outcome: str, proposal_digest: str,
+                                      task_fingerprint: str, expected_revision: int) -> str:
+    return hashlib.sha256(_canonical_json(dict(
+        continuation_id=continuation_id, outcome=outcome, proposal_digest=proposal_digest,
+        task_fingerprint=task_fingerprint, expected_revision=expected_revision)).encode("utf-8")).hexdigest()
+
+
+def _continuation_identity(root: Path, planet: str) -> dict:
+    """Workspace and planet identity, derived here and never taken from the caller: the owner
+    workspace id and canonical path the runtime is pinned to, and the planet's physical path."""
+    if not isinstance(planet, str) or not _SLUG_RE.match(planet):
+        raise ContinuationError("continuation_planet_unknown", "planet must be a plain planet name")
+    owner = _read_owner_file(Path(root))
+    if owner is None:
+        raise StateUnavailable("this runtime has no workspace owner")
+    workspace = str(solar_runtime.canonical(str(owner.get("path") or "")))
+    folder = Path(workspace) / "planets" / planet
+    if not folder.is_dir():
+        raise ContinuationError("continuation_planet_unknown", f"planet {planet} does not exist in this workspace")
+    return dict(workspace_id=str(owner["workspace_id"]), workspace_path=workspace,
+                planet_path=str(solar_runtime.canonical(folder)))
+
+
+def _continuation_kind_problem(conn, task_id: Optional[str], pairs: list[list[str]]) -> Optional[str]:
+    """Why this is not an ordinary one-off task (a continuation is only supported on those)."""
+    if str(_field(pairs, "recurring") or "").lower() == "true":
+        return "recurring"
+    for key in _CONTINUATION_FORBIDDEN:
+        if _field(pairs, key):
+            return key
+    if task_id and conn.execute("SELECT 1 FROM task_links WHERE child_id = ? OR parent_id = ?",
+                                (task_id, task_id)).fetchone():
+        return "linked"
+    return None
+
+
+def _continuation_identity_problem(conn, row, pairs: list[list[str]]) -> Optional[str]:
+    try:
+        owner = _read_owner_file(_db_root(conn))
+    except StateError:
+        return "continuation_identity_mismatch"
+    if (owner is None or str(owner["workspace_id"]) != row["workspace_id"]
+            or not _same_path(str(owner.get("path") or ""), row["workspace_path"])):
+        return "continuation_identity_mismatch"
+    planet = _field(pairs, "planet")
+    if not planet or not _SLUG_RE.match(planet):
+        return "continuation_identity_mismatch"
+    try:
+        folder = str(solar_runtime.canonical(Path(row["workspace_path"]) / "planets" / planet))
+    except OSError:
+        return "continuation_identity_mismatch"
+    return None if folder == row["planet_path"] else "continuation_identity_mismatch"
+
+
+def _continuation_binding_problem(conn, row, raw, status: str, pairs, body) -> Optional[str]:
+    """Structural problems only: both halves of the membership, the immutable binding and the
+    effective task kind. Nothing about the decision or the clock."""
+    if row is None:
+        return "continuation_row_missing" if raw is not None else None
+    if raw is None:
+        return "continuation_policy_removed"
+    try:
+        policy = parse_continuation_policy(value_of(raw))
+    except FormatError:
+        return "continuation_policy_invalid"
+    if (policy["continuation_id"] != row["id"] or policy["proposal_ref"] != row["proposal_ref"]
+            or policy["proposal_digest"] != row["proposal_digest"]
+            or policy.get("claim_before") != row["claim_before"]
+            or policy.get("escalation_ref") != row["escalation_ref"]):
+        return "continuation_binding_diverged"
+    problem = _continuation_identity_problem(conn, row, pairs)
+    if problem:
+        return problem
+    if _continuation_kind_problem(conn, row["task_id"], pairs):
+        return "continuation_task_kind_changed"
+    if task_digest(status, pairs, body) != row["task_fingerprint"]:
+        return "continuation_fingerprint_diverged"
+    return None
+
+
+def _continuation_expired(row) -> bool:
+    return bool(row["claim_before"]) and not _continuation_now() < _instant(row["claim_before"])
+
+
+def _continuation_reason(conn, task_id: str, status: str, pairs, body, *, stage: str) -> Optional[str]:
+    """Why a bound task may not take the next step, or None. A task with neither half is legacy.
+
+    stage `queue`: approval into the queue and a claim; the decision must be approved and current, the
+    occurrence not yet consumed, the deadline not passed. stage `run`: adopting or executing an
+    already-admitted task; the decision and the durable first-claim marker must both be there."""
+    row = conn.execute("SELECT * FROM continuations WHERE task_id = ?", (task_id,)).fetchone()
+    raw = _get_pair(pairs, "continuation_policy")
+    if row is None and raw is None:
+        return None
+    problem = _continuation_binding_problem(conn, row, raw, status, pairs, body)
+    if problem:
+        return problem
+    if stage == "run":
+        if row["state"] != "approved":
+            return "continuation_not_approved"
+        return None if row["first_claim_at"] else "continuation_first_claim_missing"
+    if row["first_claim_at"]:
+        return "continuation_recovery_required"
+    if row["state"] == "waiting":
+        return "continuation_waiting"
+    if row["state"] == "rejected":
+        return "continuation_rejected"
+    if _continuation_expired(row):
+        return "continuation_expired"
+    return None
+
+
+def _continuation_consume(conn, task_id: str) -> Optional[str]:
+    """Inside the claim transaction, right before queued -> active: read the clock now, check the
+    deadline and persist the first-claim marker. A reason means: do not claim. The marker commits
+    with the move to active, or not at all."""
+    row = conn.execute("SELECT * FROM continuations WHERE task_id = ?", (task_id,)).fetchone()
+    if row is None:
+        return None
+    moment = _continuation_now()
+    if row["first_claim_at"]:
+        return "continuation_recovery_required"
+    if row["state"] != "approved":
+        return "continuation_waiting" if row["state"] == "waiting" else "continuation_rejected"
+    if row["claim_before"] and not moment < _instant(row["claim_before"]):
+        return "continuation_expired"
+    conn.execute("UPDATE continuations SET first_claim_at = ? WHERE id = ? AND first_claim_at IS NULL",
+                 (moment.strftime("%Y-%m-%dT%H:%M:%S.%fZ"), row["id"]))
+    _audit(conn, "continuation_first_claim", task_id=task_id, continuation_id=row["id"])
+    return None
+
+
+def _insert_on(conn, task_id, status, pairs, body, actor, imported=None) -> None:
+    """The insertion primitives of `Session._insert`, on a connection that already holds the
+    transaction. Callers that open their own transaction must not call `Session.task_create`."""
+    if imported is not None and status in ("queued", "active"):
+        blocked = _continuation_reason(conn, task_id, status, pairs, body,
+                                       stage="run" if status == "active" else "queue")
+        if blocked:
+            raise ContinuationError(blocked, "an imported continuation cannot manufacture admission")
+    _write_task(conn, task_id, status, pairs, body, insert=True, imported=imported)
+    conn.execute("INSERT INTO task_events (task_id, ts, from_status, to_status, actor) "
+                 "VALUES (?, ?, NULL, ?, ?)", (task_id, _now(), status, actor))
+
+
+def _continuation_receipt(conn, row) -> Optional[dict]:
+    found = conn.execute("SELECT * FROM continuation_receipts WHERE continuation_id = ?",
+                         (row["id"],)).fetchone()
+    return None if found is None else dict(json.loads(found["receipt"]), request_key=found["request_key"])
+
+
+def _continuation_ids(conn, row, *, created: bool) -> dict:
+    task = conn.execute("SELECT status, row_version FROM tasks WHERE id = ?", (row["task_id"],)).fetchone()
+    return dict(created=created, continuation_id=row["id"], task_id=row["task_id"],
+                task_status=task["status"] if task else None,
+                task_row_version=task["row_version"] if task else None,
+                task_fingerprint=row["task_fingerprint"], prep_fingerprint=row["prep_fingerprint"],
+                proposal_ref=row["proposal_ref"], proposal_digest=row["proposal_digest"],
+                claim_before=row["claim_before"], escalation_ref=row["escalation_ref"],
+                state=row["state"], revision=row["revision"])
+
+
+class _ContinuationMixin:
+    """The continuation API of `Session`. One connection; each write is one transaction."""
+
+    def continuation_member(self, task_id: str) -> bool:
+        """True when either half of the membership exists: a row, or the field on the task."""
+        row = self.conn.execute("SELECT frontmatter FROM tasks WHERE id = ?", (task_id,)).fetchone()
+        if self.conn.execute("SELECT 1 FROM continuations WHERE task_id = ?", (task_id,)).fetchone():
+            return True
+        return bool(row) and _get_pair(json.loads(row["frontmatter"]), "continuation_policy") is not None
+
+    def continuation_prepare(self, *, planet: str, work_ref: str, step_id: str, title: str,
+                             instructions: str, fields: dict, proposal_ref: str, proposal_digest: str,
+                             claim_before: Optional[str] = None, escalation_ref: Optional[str] = None,
+                             actor: Optional[str] = None) -> dict:
+        """Prepare the draft task and its wait together, in ONE transaction, or return the pair a
+        previous identical preparation made (changing nothing). Same occurrence key with another
+        fingerprint is a conflict. Nothing here queues, approves or runs anything."""
+        for ref in (work_ref, step_id):
+            if not isinstance(ref, str) or not _REF_RE.match(ref):
+                raise ContinuationError("continuation_invalid", "work_ref and step_id are opaque references")
+        unknown = sorted(set(fields) - set(CONTINUATION_TASK_KEYS))
+        if unknown:
+            raise ContinuationError("continuation_task_kind_unsupported",
+                                    f"a continuation accepts only ordinary one-off task fields, not {', '.join(unknown)}")
+        if fields.get("planet") != json.dumps(planet, ensure_ascii=False):
+            raise ContinuationError("continuation_invalid", "the planet field must name the planet")
+        identity = _continuation_identity(self.root, planet)
+        try:
+            wait = parse_continuation_policy(dict(
+                version=CONTINUATION_VERSION, continuation_id="pending", proposal_ref=proposal_ref,
+                proposal_digest=proposal_digest,
+                **({"claim_before": claim_before} if claim_before is not None else {}),
+                **({"escalation_ref": escalation_ref} if escalation_ref is not None else {})))
+        except FormatError as exc:
+            raise ContinuationError("continuation_invalid", str(exc)) from None
+        claim_before = wait.get("claim_before")
+        prep = continuation_prep_fingerprint(continuation_prep_input(
+            fields, title, instructions, proposal_ref, proposal_digest, claim_before, escalation_ref))
+        with _transaction(self.conn) as conn:
+            found = conn.execute(
+                "SELECT * FROM continuations WHERE workspace_id = ? AND planet_path = ? "
+                "AND work_ref = ? AND step_id = ?",
+                (identity["workspace_id"], identity["planet_path"], work_ref, step_id)).fetchone()
+            if found is not None:
+                if found["workspace_path"] != identity["workspace_path"]:
+                    raise ContinuationError("continuation_identity_mismatch",
+                                            "this occurrence belongs to another workspace path")
+                if found["prep_fingerprint"] != prep:
+                    raise ContinuationError(
+                        "continuation_conflict",
+                        "this work_ref and step_id were prepared with different content; retire the old "
+                        "task and prepare a new step_id", continuation_id=found["id"], task_id=found["task_id"])
+                return _continuation_ids(conn, found, created=False)
+            task_id, continuation_id = str(uuid.uuid4()), str(uuid.uuid4())
+            policy = dict(wait, continuation_id=continuation_id)
+            moment = datetime.now().astimezone().isoformat(timespec="seconds")
+            ordered = [("title", json.dumps(title, ensure_ascii=False)), ("created", json.dumps(moment)),
+                       ("updated", json.dumps(moment)), *fields.items(),
+                       ("continuation_policy", _canonical_json(policy))]
+            for key, value in ordered:
+                _check_field(key, value)
+            pairs = [[k, f" {v}" if v != "" else ""] for k, v in ordered]
+            _check_unique(pairs)
+            pairs.insert(0, ["id", " " + json.dumps(task_id)])
+            _set_pair(pairs, "status", " draft")
+            try:
+                validate_material(pairs)
+            except FormatError as exc:
+                raise ContinuationError("continuation_invalid", str(exc)) from None
+            if _continuation_kind_problem(conn, None, pairs):
+                raise ContinuationError("continuation_task_kind_unsupported")
+            body = f"\n# {title}\n\n{instructions.rstrip()}\n"
+            fingerprint = material_digest(pairs, body)
+            _insert_on(conn, task_id, "draft", pairs, body, actor)
+            _fault("after_task")
+            conn.execute(
+                "INSERT INTO continuations (id, task_id, workspace_id, workspace_path, planet_path, "
+                "work_ref, step_id, prep_fingerprint, task_fingerprint, proposal_ref, proposal_digest, "
+                "claim_before, escalation_ref, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (continuation_id, task_id, identity["workspace_id"], identity["workspace_path"],
+                 identity["planet_path"], work_ref, step_id, prep, fingerprint, proposal_ref,
+                 proposal_digest, claim_before, escalation_ref, _now()))
+            _fault("after_binding")
+            _audit(conn, "continuation_prepared", task_id=task_id, continuation_id=continuation_id,
+                   work_ref=work_ref, step_id=step_id, actor=actor)
+            _fault("after_audit")
+            created = conn.execute("SELECT * FROM continuations WHERE id = ?", (continuation_id,)).fetchone()
+            return _continuation_ids(conn, created, created=True)
+
+    def _continuation_row(self, task_id: str):
+        return self.conn.execute("SELECT * FROM continuations WHERE task_id = ?", (task_id,)).fetchone()
+
+    def continuation_receipt(self, task_id: str, request_key: str) -> dict:
+        """Exact, read-only receipt lookup. No receipt means unconfirmed: a consumed gate grant is
+        never evidence of a decision."""
+        row = self._continuation_row(task_id)
+        if row is None:
+            return dict(found=False, status="no_continuation", task_id=task_id, request_key=request_key)
+        stored = self.conn.execute(
+            "SELECT * FROM continuation_receipts WHERE continuation_id = ? AND request_key = ?",
+            (row["id"], request_key)).fetchone()
+        if stored is None:
+            other = _continuation_receipt(self.conn, row)
+            return dict(found=False, status="unconfirmed", task_id=task_id, request_key=request_key,
+                        continuation_id=row["id"],
+                        resolved_with_other_key=bool(other),
+                        message="No decision is recorded under this request key. Consuming a confirmation "
+                                "grant is not a decision; a new attempt needs a new explicit confirmation.")
+        return dict(found=True, status="recorded", task_id=task_id, request_key=request_key,
+                    receipt=json.loads(stored["receipt"]))
+
+    def _resolution_problem(self, conn, row, task, arguments: dict) -> Optional[tuple]:
+        """(code, message) when this resolution may not be recorded now, else None. Shared by the
+        preflight (no transaction) and the final write (inside the transaction)."""
+        task_id = row["task_id"]
+        pairs = json.loads(task["frontmatter"])
+        payload = _continuation_payload_fingerprint(
+            row["id"], arguments["outcome"], arguments["proposal_digest"], arguments["task_fingerprint"],
+            arguments["expected_revision"])
+        receipt = conn.execute("SELECT * FROM continuation_receipts WHERE continuation_id = ?",
+                               (row["id"],)).fetchone()
+        if receipt is not None:
+            if receipt["request_key"] == arguments["request_key"] and receipt["payload_fingerprint"] != payload:
+                return "continuation_receipt_conflict", "this request key already recorded a different decision"
+            return "continuation_already_resolved", "a decision is already recorded; read the receipt instead"
+        if row["state"] != "waiting":
+            return "continuation_already_resolved", "a decision is already recorded; no new resolution is allowed"
+        problem = _continuation_binding_problem(conn, row, _get_pair(pairs, "continuation_policy"),
+                                                task["status"], pairs, task["body"])
+        if problem:
+            return problem, f"the continuation binding is not valid ({problem})"
+        if arguments["proposal_digest"] != row["proposal_digest"]:
+            return "continuation_proposal_mismatch", "the proposal digest is not the prepared proposal"
+        if arguments["task_fingerprint"] != row["task_fingerprint"]:
+            return "continuation_fingerprint_mismatch", "the task fingerprint is not the prepared task"
+        if arguments["expected_revision"] != row["revision"]:
+            return "continuation_revision_stale", "the continuation changed since it was read"
+        if row["first_claim_at"]:
+            return "continuation_recovery_required", "the occurrence was already admitted"
+        if task["status"] not in _CONTINUATION_PRE_CLAIM:
+            return "continuation_task_state_ineligible", f"the task is {task['status']}, not a pre-claim draft"
+        if _continuation_expired(row):
+            return "continuation_expired", "the deadline to admit this task has passed"
+        return None
+
+    def continuation_resolution_preflight(self, arguments: dict) -> dict:
+        """Read-only: refuse, with a stable code, a resolution that could not be recorded now, and
+        describe the stored proposal for the confirmation text. Holds no transaction."""
+        task = self.conn.execute("SELECT * FROM tasks WHERE id = ?", (arguments["task_id"],)).fetchone()
+        row = self._continuation_row(arguments["task_id"])
+        if task is None or row is None:
+            raise ContinuationError("continuation_not_found", "no continuation is bound to that task")
+        problem = self._resolution_problem(self.conn, row, task, arguments)
+        if problem:
+            raise ContinuationError(problem[0], problem[1], continuation_id=row["id"],
+                                    request_key=arguments["request_key"])
+        return self.continuation_view(arguments["task_id"])
+
+    def continuation_confirmation_snapshot(self, arguments: dict) -> dict:
+        """One read snapshot binds displayed task data to validated proposal data. End it before
+        native human interaction. This is a read transaction, never the write-owning _transaction.
+        Concurrent WAL writers cannot restore a different definition between these reads."""
+        self.conn.execute("BEGIN")
+        try:
+            task = self.task_get(arguments["task_id"])
+            wait = self.continuation_resolution_preflight(arguments)
+            return dict(task=task, continuation=wait)
+        finally:
+            self.conn.execute("ROLLBACK")
+
+    def continuation_resolve(self, arguments: dict, *, actor: Optional[str] = None,
+                             channel: Optional[str] = None) -> dict:
+        """Record approve or reject for the exact prepared proposal, with its receipt, in one
+        transaction. The caller already obtained native confirmation; nothing here prompts."""
+        with _transaction(self.conn) as conn:
+            task = conn.execute("SELECT * FROM tasks WHERE id = ?", (arguments["task_id"],)).fetchone()
+            row = conn.execute("SELECT * FROM continuations WHERE task_id = ?",
+                               (arguments["task_id"],)).fetchone()
+            if task is None or row is None:
+                raise ContinuationError("continuation_not_found", "no continuation is bound to that task")
+            problem = self._resolution_problem(conn, row, task, arguments)
+            if problem:
+                raise ContinuationError(problem[0], problem[1], continuation_id=row["id"],
+                                        request_key=arguments["request_key"])
+            moment, outcome = _now(), arguments["outcome"]
+            state = "approved" if outcome == "approve" else "rejected"
+            payload = _continuation_payload_fingerprint(
+                row["id"], outcome, arguments["proposal_digest"], arguments["task_fingerprint"],
+                arguments["expected_revision"])
+            receipt = dict(continuation_id=row["id"], task_id=row["task_id"], outcome=outcome, state=state,
+                           proposal_ref=row["proposal_ref"], proposal_digest=row["proposal_digest"],
+                           task_fingerprint=row["task_fingerprint"], payload_fingerprint=payload,
+                           revision_before=row["revision"], revision_after=row["revision"] + 1,
+                           recorded_at=moment)
+            changed = conn.execute("UPDATE continuations SET state = ?, resolved_at = ?, revision = revision + 1 "
+                                   "WHERE id = ? AND state = 'waiting'", (state, moment, row["id"]))
+            if changed.rowcount != 1:
+                raise ContinuationError("continuation_already_resolved")
+            _fault("after_resolution")
+            conn.execute("INSERT INTO continuation_receipts (continuation_id, request_key, payload_fingerprint, "
+                         "outcome, recorded_at, receipt) VALUES (?, ?, ?, ?, ?, ?)",
+                         (row["id"], arguments["request_key"], payload, outcome, moment, json.dumps(receipt, sort_keys=True)))
+            _audit(conn, "continuation_resolved", task_id=row["task_id"], continuation_id=row["id"],
+                   outcome=outcome, actor=actor, channel=channel, request_key=arguments["request_key"])
+        return dict(receipt, request_key=arguments["request_key"])
+
+    def continuation_view(self, task_id: str) -> Optional[dict]:
+        """What a reader sees: the condition, a stable reason, exact refs, the next owner and how
+        long the wait has lasted. Passive: nothing here notifies, closes or approves anything."""
+        task = self.conn.execute("SELECT * FROM tasks WHERE id = ?", (task_id,)).fetchone()
+        row = self._continuation_row(task_id)
+        raw = _get_pair(json.loads(task["frontmatter"]), "continuation_policy") if task else None
+        if row is None and raw is None:
+            return None
+        if row is None:
+            return dict(task_id=task_id, condition="invalid", reason="continuation_row_missing", ready=False,
+                        next_owner="planet")
+        pairs = json.loads(task["frontmatter"])
+        problem = _continuation_binding_problem(self.conn, row, raw, task["status"], pairs, task["body"])
+        status = task["status"]
+        if problem:
+            condition, reason = "invalid", problem
+        elif row["first_claim_at"]:
+            condition = "recovery_required" if status in ("queued", "error", "draft", "planned") else "consumed"
+            reason = "continuation_recovery_required" if condition == "recovery_required" else "continuation_consumed"
+        elif row["state"] == "rejected":
+            condition, reason = "rejected", "continuation_rejected"
+        elif _continuation_expired(row):
+            condition, reason = "expired", "continuation_expired"
+        elif row["state"] == "waiting":
+            condition, reason = "waiting", "continuation_waiting"
+        else:
+            condition, reason = "approved", "continuation_approved"
+        owner = {"waiting": "human", "approved": "supervisor" if status == "queued" else "operator"
+                 }.get(condition, "planet")
+        end = _instant(row["resolved_at"]) if row["resolved_at"] else _continuation_now()
+        age = max(0, int((end - _instant(row["created_at"])).total_seconds()))
+        receipt = _continuation_receipt(self.conn, row)
+        return dict(task_id=task_id, continuation_id=row["id"], condition=condition, reason=reason,
+                    ready=condition == "approved", next_owner=owner, wait_age_seconds=age,
+                    state=row["state"], revision=row["revision"], proposal_ref=row["proposal_ref"],
+                    proposal_digest=row["proposal_digest"], task_fingerprint=row["task_fingerprint"],
+                    claim_before=row["claim_before"], escalation_ref=row["escalation_ref"],
+                    work_ref=row["work_ref"], step_id=row["step_id"], first_claim_at=row["first_claim_at"],
+                    decision_request_key=receipt["request_key"] if receipt else None,
+                    attention="passive: an attention item is a planet reference; Solar does not notify, "
+                              "sync or close it, and closing it never approves anything")
+
+
+
 # ---------------------------------------------------------------------------
 # Session: the API every component uses
 # ---------------------------------------------------------------------------
 
-class Session:
+class Session(_ContinuationMixin):
     """One open connection, under the shared lock, with the format checked."""
 
     def __init__(self, conn: sqlite3.Connection, root: Path):
@@ -2774,9 +3360,7 @@ class Session:
 
     def _insert(self, task_id, status, pairs, body, actor, imported=None) -> None:
         with _transaction(self.conn) as conn:
-            _write_task(conn, task_id, status, pairs, body, insert=True, imported=imported)
-            conn.execute("INSERT INTO task_events (task_id, ts, from_status, to_status, actor) "
-                         "VALUES (?, ?, NULL, ?, ?)", (task_id, _now(), status, actor))
+            _insert_on(conn, task_id, status, pairs, body, actor, imported)
 
     def task_get(self, task_id: str) -> Optional[dict]:
         row = self.conn.execute("SELECT * FROM tasks WHERE id = ?", (task_id,)).fetchone()
@@ -2856,7 +3440,12 @@ class Session:
             if row is None:
                 raise StateError(f"no task {task_id}")
             pairs = json.loads(row["frontmatter"])
+            if key == "continuation_policy":
+                raise ContinuationError("continuation_policy_immutable",
+                                        "continuation_policy is written by preparation, not set")
             _set_pair(pairs, key, f" {value}" if value != "" else "")
+            if self.continuation_member(task_id) and _continuation_kind_problem(conn, task_id, pairs):
+                raise ContinuationError("continuation_task_kind_unsupported")
             _write_task(conn, task_id, row["status"], pairs, row["body"], insert=False)
 
     def stamp_recurring_occurrence(self, task_id: str) -> bool:
@@ -2974,6 +3563,9 @@ class Session:
                 raise TransitionRefused(f"{task_id} is {row['status']}, not draft/planned")
             _check_version(task_id, row["row_version"], expected_row_version)
             pairs = json.loads(row["frontmatter"])
+            blocked = _continuation_reason(conn, task_id, row["status"], pairs, row["body"], stage="queue")
+            if blocked:
+                raise ContinuationError(blocked, f"{task_id} cannot be queued: {blocked}")
             source_id = _field(pairs, "revises_task_id") if expected_row_version is not None else None
             if source_id:
                 source = conn.execute("SELECT status, frontmatter FROM tasks WHERE id = ?",
@@ -3093,6 +3685,11 @@ class Session:
             if current not in allowed:
                 raise TransitionRefused(f"{task_id} is {current}, not {'/'.join(sorted(allowed))}")
             _check_version(task_id, row["row_version"], expected_row_version)
+            if (to_status in ("queued", "active") and to_status != current
+                    and self.continuation_member(task_id)):
+                raise ContinuationError("continuation_requires_claim" if to_status == "active"
+                                        else "continuation_requires_approval",
+                                        "use task_approve and the normal claim flow")
             before = json.loads(row["frontmatter"])
             pairs = json.loads(row["frontmatter"])
             for key, value in (fields or {}).items():
@@ -3100,8 +3697,15 @@ class Session:
                     raise StateError(f"{key} is not set directly; use a transition")
                 if key in APPROVAL_KEYS:
                     raise StateError(f"{key} is written by an approval, not set")
+                if key == "continuation_policy":
+                    raise ContinuationError("continuation_policy_immutable",
+                                            "continuation_policy is written by preparation, not edited")
                 _check_field(key, str(value))
                 _set_pair(pairs, key, f" {value}" if value != "" else "")
+            if (self.continuation_member(task_id)
+                    and _continuation_kind_problem(conn, task_id, pairs)):
+                raise ContinuationError("continuation_task_kind_unsupported",
+                                        "a continuation is only supported on an ordinary one-off task")
             new_body = row["body"] if body is None else body
             received = None
             if definition is not None:
@@ -3226,6 +3830,9 @@ class Session:
                 raise TransitionRefused(f"{task_id} is {row['status']}, not error")
             _check_version(task_id, row["row_version"], expected_row_version)
             pairs = json.loads(row["frontmatter"])
+            blocked = _continuation_reason(conn, task_id, row["status"], pairs, row["body"], stage="queue")
+            if blocked:
+                raise ContinuationError(blocked, f"{task_id} cannot be requeued: {blocked}")
             title = _field(pairs, "title")
 
             def refuse(approval: str) -> None:
@@ -3372,13 +3979,17 @@ class Session:
             if reason:
                 _note_wait(conn, task_id, access, reason, policy, target=None)
                 return dict(claimed=False, reason=reason)
+            admitted = _continuation_consume(conn, task_id)
+            if admitted:
+                return dict(claimed=False, reason=admitted)
             stamp = {}
             # A continuation already stamped this occurrence when phase 1 was claimed.
             if (stamp_last_run and str(_field(pairs, "recurring") or "").lower() == "true"
                     and not _batch_open(pairs)):
                 stamp = {"recurring_last_run": _now()}
             _move(conn, task_id, "active", worker, fields=stamp,
-                  extra={"claimed_by": worker, "claimed_at": _now()}, handoff=True)
+                  extra={"claimed_by": worker, "claimed_at": _now()}, handoff=True,
+                  continuation_admitted=True)
             token = conn.execute("SELECT token FROM execution_reservations WHERE task_id = ?",
                                  (task_id,)).fetchone()[0]
         return dict(claimed=True, reason=None, token=token)
@@ -3514,6 +4125,8 @@ class Session:
                 pairs = json.loads(row["frontmatter"])
                 if _eligibility(conn, row, pairs, moment, manual=False):
                     ineligible.add(task_id)
+                    if target == task_id:
+                        target = None  # A deadline may have elapsed since drain-target selection.
                     continue
                 access = _access_of(pairs, task_id, policy["enabled_reader_profiles"])
                 if target and task_id != target:
@@ -3522,8 +4135,14 @@ class Session:
                     continue
                 reason = _admission(access, held, policy)
                 if reason is None:
+                    if _continuation_consume(conn, task_id):
+                        ineligible.add(task_id)       # the deadline passed after the scan began
+                        if target == task_id:
+                            target = None
+                        continue
                     _move(conn, task_id, "active", worker,
-                          extra={"claimed_by": worker, "claimed_at": _now()})
+                          extra={"claimed_by": worker, "claimed_at": _now()},
+                          continuation_admitted=True)
                     claimed = task_id
                     break
                 waiting.append(dict(id=task_id, reason=reason))
@@ -3822,7 +4441,7 @@ class Session:
             return dict(adopted=False, released=result["released"],
                         reason="ending_released" if result["released"] else result["reason"])
         with _transaction(self.conn) as conn:
-            row = conn.execute("SELECT status, frontmatter FROM tasks WHERE id = ?",
+            row = conn.execute("SELECT status, frontmatter, body FROM tasks WHERE id = ?",
                                (task_id,)).fetchone()
             if row is None:
                 raise TransitionRefused(f"no task {task_id}")
@@ -3830,6 +4449,11 @@ class Session:
                 return dict(adopted=False, reason="not_active")
             if maintenance_state(self.root) is not None:
                 return dict(adopted=False, reason="maintenance")
+            # Adoption continues the SAME admitted execution; it can never be the first admission.
+            blocked = _continuation_reason(conn, task_id, "active", json.loads(row["frontmatter"]),
+                                           row["body"], stage="run")
+            if blocked:
+                return dict(adopted=False, reason=blocked)
             res = conn.execute("SELECT * FROM execution_reservations WHERE task_id = ?",
                                (task_id,)).fetchone()
             token = uuid.uuid4().hex

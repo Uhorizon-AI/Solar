@@ -91,7 +91,9 @@ def operation_contract(name: str) -> dict:
                              + ", ".join(operations.OPERATIONS))
     contract = dict(id=OPERATION + name, type="operation", operation=name, summary=op.summary,
                     authority=op.authority, effects=op.effects,
-                    approval=_CLIENT_CONSENT if op.client_consent else _APPROVAL[op.authority],
+                    approval=("Native client confirmation only, with server-issued native_elicitation provenance "
+                              "for this exact call. Generic grants and solar approve are refused; no operator fallback."
+                              if op.native_only else _CLIENT_CONSENT if op.client_consent else _APPROVAL[op.authority]),
                     arguments=op.schema, errors=list(op.errors) + [
                         "invalid_arguments", "approval_required", "approval_unknown",
                         "approval_expired", "approval_consumed", "approval_scope_mismatch"],

@@ -21,7 +21,7 @@ It also cannot infer earlier conversational consent from caller-supplied fields.
 For the task lifecycle operations the client's own tool permission is the consent
 (`client_consent`; no form), and what Solar decides is the risk of running: see
 `SKILL.md`, "Approval workflow". The form remains for `task.authorize_run`,
-`async_execution.*` and `telegram.send`. Never treat an agent-provided transcript,
+`async_execution.*` and `telegram.send`; `continuation.resolve` also needs the form and is stricter: its grant must carry the server's `native_elicitation` provenance (stamped only by the elicitation callback), a generic exact-scope grant is refused with `approval_not_native`, and it is not available through `solar approve`. Never treat an agent-provided transcript,
 note or `approved` flag as consent.
 
 Approvals bind the operation name, exact arguments (a task's `expected_row_version` included) and resolved workspace, expire, and are

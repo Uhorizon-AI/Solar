@@ -72,14 +72,15 @@ running as they did.
    `task.authorize_run` when they agree. The wait shows `waiting_since` and `waiting_expires_at` in the task list and
    the task; unauthorized, it ends on its own (a one-off task goes back to draft, a recurring one skips that run)
    and the configured chat is told when it begins and when it ends.
-3. `task.authorize_run`, `async_execution.*` and `telegram.send`: call `solar_execute` without `approval_id`.
+3. `task.authorize_run`, `continuation.resolve`, `async_execution.*` and `telegram.send`: call `solar_execute` without `approval_id`.
    On clients advertising MCP form elicitation, the runtime presents a compact summary of the exact
    operation for confirmation, creates the approval and executes internally. Do not ask the user to
    create or copy an identifier, and do not ask for conversational confirmation right before that prompt.
 4. Never manufacture consent with `approved=true`, an agent-authored note or a shell grant. If the client
    lacks elicitation for step 3, report the integration limitation and use a trusted operator/host
    approval path. Never bypass the gate. Suggest that the user run `solar approve <operation>` in their own
-   terminal (see `references/approvals.md`) for the four form-gated operations; never run it or ask for its output.
+   terminal (see `references/approvals.md`) only for its listed operations; never run it or ask for its output.
+   `continuation.resolve` requires native elicitation and has no operator or generic host fallback.
 5. Report success only from the execution result. On uncertain failure, check the resulting state before
    requesting another execution.
 
@@ -115,7 +116,7 @@ server; the nine names of the previous catalog answer with a non-executing
 
 | Tool | Authority | Use |
 |---|---|---|
-| `solar_search` | A0 | `scope=capabilities` skills; `docs` framework documents; `operations` what can run; `resources` the open resources (`uri` reads one); `tasks` list/filter, or one task with `task_id` and `view` = `detail` (identity, checkpoint, digest, schedule), `instructions` (`section` reads one), `config`, `status`, `result`, `error`, `history`. A recorded checkpoint is evidence, not retry authority |
+| `solar_search` | A0 | `scope=capabilities` skills; `docs` framework documents; `operations` what can run; `resources` the open resources (`uri` reads one); `tasks` list/filter, or one task with `task_id` and `view` = `detail` (identity, checkpoint, digest, schedule), `instructions` (`section` reads one), `config`, `status`, `result`, `error`, `history`, `usage`, `continuation` (the human-decision wait; with `decision_key` it reads one exact receipt, read-only). A recorded checkpoint is evidence, not retry authority |
 | `solar_docs` | A0 | Skill instructions and registered references, `core-doc:<name>` framework documents, `operation:<name>` contracts. Outline first, then `section`; `full` only when needed |
 | `solar_execute` | per operation | One registered operation with its own closed arguments. Unknown operations, extra keys, free paths, commands or queries are rejected before the gate |
 
@@ -132,6 +133,8 @@ Malformed JSON-RPC or tool arguments retain protocol errors; domain pre-confirma
 | `task.return_to_draft` | A2 | Client permission, no form, bound to `expected_row_version`. `queued` or `error` → `draft` directly: the approval is withdrawn (digest kept in the audit), the worker can no longer claim the task, id, body, schedule, counters and history stay. Needs `task.approve` to queue again |
 | `task.cancel` | A2 | Client permission, no form, bound to `expected_row_version`. Cancels a queued task, or records the request for an active one |
 | `task.requeue` | A2 | Client permission, no form, bound to `expected_row_version`. Moves an error task back to the queue and drops its `## Execution Error` section only while its content approval is valid; otherwise it stays in `error` and returns `task_approval_required` with the `task.return_to_draft` recovery operation |
+| `continuation.prepare` | A2 | Client permission, no form. Stores ONE ordinary one-off draft task and its human-decision wait in one transaction, keyed by `(workspace, planet path, work_ref, step_id)`; an identical retry returns the same ids, the same key with other content is `continuation_conflict`. Never queues, approves or runs. See the [continuation contract](../../docs/continuation-contract.md) |
+| `continuation.resolve` | A2 | **Native form only** (`client_consent` false, `native_only`; not in `solar approve`, no fallback): records `approve` or `reject` for the exact proposal digest, task fingerprint and revision, with a durable receipt. Dismissing the form records nothing. Recover a lost response with `solar_search` `view=continuation` `decision_key`. Approval is not `task.approve` and not `task.authorize_run` |
 | `task.archive` | A2 | Client permission, no form. Archives keeping the row, body and events. A queued recurrence is cancelled first, in the same step. Refused while active, while another task waits on it, or while subtasks run |
 | `task.wait` | A0 | Read-only wait: one call sleeps in short slices up to `timeout_seconds` (max 90, default 60) and answers with the final status plus the `result` view; a still-running task returns its status and a `next` hint, never an error, and a queued task still waiting for `task.authorize_run` answers at once with `awaiting_approval`. It never claims, transitions or writes |
 | `task.authorize_run` | A2 | Validates stored-task prerequisites before native confirmation. Domain preflight refusals return a tool result with `isError`, a stable code, `trace_id` and `readiness` when available; the gate records the refusal without granting consent. Already-covered consent returns `task_authorization_not_required` without a form. Otherwise lets the exact queued high-risk task run after confirmation, with final transactional revalidation; an edit withdraws consent. Refuses an A3 mandate |
@@ -221,7 +224,7 @@ name alone. The chat must be the configured one or listed in
 
 For the task lifecycle operations the client's own tool permission is the consent (`client_consent`), so
 a generic "allow this tool" card is what the user grants there. For `task.authorize_run`,
-`async_execution.*` and `telegram.send` it does not approve the exact destination and content, and the
+`continuation.resolve`, `async_execution.*` and `telegram.send` it does not approve the exact destination and content, and the
 runtime uses [MCP form elicitation](https://modelcontextprotocol.io/specification/2025-06-18/client/elicitation)
 when supported. Clients must route that request to the human, never to the model.
 

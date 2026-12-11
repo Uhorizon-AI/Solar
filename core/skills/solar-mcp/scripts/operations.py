@@ -55,6 +55,8 @@ class Operation:
     effects: str = ""
     # Extra rule checked on the arguments before an approval is requested.
     pre_confirm: Optional[Callable[[dict], None]] = field(default=None, compare=False)
+    # Only a grant stamped by the server's native-elicitation callback may authorize it (see mcp_gate).
+    native_only: bool = False
 
     def gate_spec(self) -> dict:
         spec = dict(authority=self.authority, description=self.summary)
@@ -64,6 +66,8 @@ class Operation:
             spec["refuses_mandate"] = True
         if self.client_consent:
             spec["client_consent"] = True
+        if self.native_only:
+            spec["native_only"] = True
         return spec
 
 
@@ -824,6 +828,81 @@ def _do_task_requeue(arguments: dict) -> dict:
     return dict(requeued=True, id=arguments["task_id"], from_status=came, to_status="queued")
 
 
+# ---------------------------------------------------------------------------
+# continuation (issue #209): one draft task and its versioned human-decision wait
+# ---------------------------------------------------------------------------
+
+_REFUSAL_READS = ("continuation_already_resolved", "continuation_receipt_conflict")
+
+
+def _continuation_refusal(exc, request_key: str | None = None, task_id: str | None = None) -> OperationError:
+    """A continuation refusal as an operation error. An already-resolved decision points at the exact
+    read-only receipt view: it is the recovery route, never a replayable grant."""
+    details = dict(getattr(exc, "details", {}) or {})
+    if exc.code in _REFUSAL_READS and request_key and task_id:
+        details["read"] = dict(tool="solar_search", arguments=dict(
+            scope="tasks", task_id=task_id, view="continuation", decision_key=request_key))
+    return OperationError(exc.code, str(exc), details=details)
+
+
+def _continuation_task_fields(arguments: dict) -> dict:
+    fields = {key: json.dumps(arguments[key], ensure_ascii=False)
+              for key in ("object", "scope", "effect", "provider", "planet", "agent", "responsibility")
+              if key in arguments}
+    fields["priority"] = arguments.get("priority", "normal")
+    if "notify_when" in arguments:
+        fields["notify_when"] = _notify_text(arguments["notify_when"])
+    if "access_policy" in arguments:
+        fields["access_policy"] = _access_text(arguments["access_policy"])
+    return fields
+
+
+def _do_continuation_prepare(arguments: dict) -> dict:
+    import solar_state
+
+    fields = _continuation_task_fields(arguments)
+    try:
+        with solar_state.session() as store:
+            prepared = store.continuation_prepare(
+                planet=arguments["planet"], work_ref=arguments["work_ref"], step_id=arguments["step_id"],
+                title=arguments["title"], instructions=arguments["instructions"], fields=fields,
+                proposal_ref=arguments["proposal_ref"], proposal_digest=arguments["proposal_digest"],
+                claim_before=arguments.get("claim_before"), escalation_ref=arguments.get("escalation_ref"),
+                actor=_actor("continuation.prepare"))
+    except solar_state.ContinuationError as exc:
+        raise _continuation_refusal(exc) from None
+    return dict(prepared, queued=False, activated=False,
+                id=prepared["task_id"],
+                next="Wait for the human decision: continuation.resolve asks for native confirmation. Only an "
+                     "approved decision lets task.approve queue this task; the decision never queues or runs it.")
+
+
+def _pre_continuation_resolve(arguments: dict) -> None:
+    import solar_state
+
+    try:
+        with solar_state.read_session() as store:
+            store.continuation_resolution_preflight(arguments)
+    except solar_state.ContinuationError as exc:
+        raise _continuation_refusal(exc, arguments["request_key"], arguments["task_id"]) from None
+    except solar_state.StateError as exc:
+        raise OperationError(error_code(exc), str(exc)) from None
+
+
+def _do_continuation_resolve(arguments: dict) -> dict:
+    import solar_state
+
+    try:
+        with solar_state.session() as store:
+            receipt = store.continuation_resolve(arguments, actor=_actor("continuation.resolve"), channel="mcp")
+    except solar_state.ContinuationError as exc:
+        raise _continuation_refusal(exc, arguments["request_key"], arguments["task_id"]) from None
+    return dict(resolved=True, receipt=receipt, queued=False, activated=False,
+                next=("Approved: task.approve may now queue the task (run authorization stays separate)."
+                      if receipt["outcome"] == "approve" else
+                      "Rejected: the draft stays readable and nonexecutable; archive or retire it explicitly."))
+
+
 def _do_task_wait(arguments: dict) -> dict:
     """One read-only call that waits for a terminal status, up to `timeout_seconds`.
 
@@ -1079,6 +1158,12 @@ def _do_browser_probe(_arguments: dict) -> dict:
 # ---------------------------------------------------------------------------
 
 _TITLE = LINE(200)
+_REF = {"type": "string", "minLength": 1, "maxLength": 200, "pattern": r"[A-Za-z0-9][A-Za-z0-9._:/#@+=-]*",
+        "description": "Opaque reference owned by the planet."}
+_HEX64 = {"type": "string", "minLength": 64, "maxLength": 64, "pattern": r"[0-9a-f]{64}",
+          "description": "sha256 digest, lowercase hex."}
+_TASK_FINGERPRINT = {"type": "string", "minLength": 67, "maxLength": 67, "pattern": r"v2:[0-9a-f]{64}",
+                     "description": "task_fingerprint read from solar_search view=continuation."}
 _INSTRUCTIONS = {"type": "string", "minLength": 1, "maxLength": 60000}
 _PRIORITY = {"type": "string", "enum": ["low", "normal", "high"]}
 _WEEKDAY = {"type": "integer", "minimum": 1, "maximum": 7}
@@ -1294,6 +1379,54 @@ OPERATIONS: dict[str, Operation] = {op.name: op for op in (
                 "approval, leaves the task in error and returns task_approval_required with "
                 "readiness.next_operation set to task.return_to_draft."),
     Operation(
+        "continuation.prepare", A2,
+        "Prepare ONE ordinary one-off draft task together with the wait for a human decision about one exact "
+        "proposal, atomically and idempotently. It never queues, approves or runs anything.",
+        _obj(dict(title=_TITLE, instructions=_INSTRUCTIONS, planet=SLUG, work_ref=_REF, step_id=_REF,
+                  proposal_ref=_REF, proposal_digest=_HEX64,
+                  claim_before={"type": "string", "minLength": 20, "maxLength": 40,
+                                "description": "Optional ISO-8601 time with a time zone. The FIRST claim must happen "
+                                               "strictly before it; it does not limit provider start, adoption or "
+                                               "completion."},
+                  escalation_ref=_REF, object=LINE(500), scope=LINE(500), effect=LINE(500), priority=_PRIORITY,
+                  provider=SLUG, agent=SLUG, responsibility=SLUG, notify_when=_NOTIFY_WHEN,
+                  access_policy=_ACCESS),
+             required=("title", "instructions", "planet", "work_ref", "step_id", "proposal_ref", "proposal_digest",
+                       "object", "scope", "effect")),
+        errors=("continuation_conflict", "continuation_invalid", "continuation_planet_unknown",
+                "continuation_task_kind_unsupported", "continuation_identity_mismatch", "access_policy_invalid"),
+        client_consent=True,
+        effects="One transaction stores the draft task, its continuation row, the task event and the audit. The "
+                "occurrence is (workspace, planet path, work_ref, step_id): an identical retry returns the same ids "
+                "and changes nothing, even after the task completed; the same key with different content is "
+                "refused with continuation_conflict. Workspace and planet identity are derived by the server. Only "
+                "ordinary one-off tasks are supported: no recurrence, parent/child, review, question, local "
+                "executor, subtask policy or state home. " + _APPROVED_ONLY),
+    Operation(
+        "continuation.resolve", A2,
+        "Record approve or reject for the exact prepared proposal, after native confirmation, with a durable receipt.",
+        _obj(dict(task_id=TASK_ID, outcome={"type": "string", "enum": ["approve", "reject"]},
+                  request_key=SLUG, proposal_digest=_HEX64, task_fingerprint=_TASK_FINGERPRINT,
+                  expected_revision={"type": "integer", "minimum": 1,
+                                     "description": "revision read from solar_search view=continuation."}),
+             required=("task_id", "outcome", "request_key", "proposal_digest", "task_fingerprint",
+                       "expected_revision")),
+        errors=("continuation_not_found", "continuation_already_resolved", "continuation_receipt_conflict",
+                "continuation_proposal_mismatch", "continuation_fingerprint_mismatch", "continuation_revision_stale",
+                "continuation_recovery_required", "continuation_task_state_ineligible", "continuation_expired",
+                "continuation_row_missing", "continuation_policy_removed", "continuation_binding_diverged",
+                "continuation_identity_mismatch", "continuation_task_kind_changed",
+                "continuation_fingerprint_diverged", "continuation_confirmation_unavailable",
+                "continuation_confirmation_mismatch", "approval_not_native", "approval_required"),
+        native_only=True, pre_confirm=_pre_continuation_resolve,
+        effects="Needs the client's native confirmation of this exact decision: dismissing the form leaves the wait "
+                "unchanged and is not a rejection. There is no operator fallback and no agent-supplied approval. The "
+                "resolution and its receipt commit together; no transaction is open while the human decides. Once "
+                "approve or reject is committed, new resolutions are refused as already resolved. Recovery after a "
+                "lost response: solar_search scope=tasks task_id=<id> view=continuation decision_key=<request_key> "
+                "(read-only; if no receipt exists the decision is unconfirmed, whatever happened to the grant). "
+                "Approving does not queue, approve or run the task, and is not task.authorize_run."),
+    Operation(
         "task.wait", A0, "Wait for one task to reach a terminal status and return its result view.",
         _obj(dict(task_id=TASK_ID,
                   timeout_seconds={"type": "integer", "minimum": 1, "maximum": 90,
@@ -1400,6 +1533,8 @@ HANDLERS: dict[str, Callable[[dict], dict]] = {
     "task.requeue": _do_task_requeue,
     "task.wait": _do_task_wait,
     "task.archive": _do_task_archive,
+    "continuation.prepare": _do_continuation_prepare,
+    "continuation.resolve": _do_continuation_resolve,
     "async_execution.propose": _do_async_propose,
     "async_execution.apply": _do_async_apply,
     "telegram.send": _do_telegram_send,
@@ -1414,6 +1549,8 @@ def error_code(exc: Exception) -> str:
     import solar_state
 
     if isinstance(exc, OperationError):
+        return exc.code
+    if isinstance(exc, solar_state.ContinuationError):
         return exc.code
     if isinstance(exc, solar_state.TaskChanged):
         return "task_changed"

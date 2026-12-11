@@ -86,6 +86,16 @@ COPY = {
         requeue_refused="refused: only a task in error can be requeued.",
         send_head="Send Telegram message", send_effect="sends the message below outside this machine; it cannot be recalled.",
         parse_mode="interpreted as {mode}",
+        continuation_head="Record a decision about a prepared proposal", continuation_planet="Planet",
+        continuation_object="Object", continuation_work="Work / step", continuation_outcome="Decision", continuation_proposal="Proposal",
+        continuation_digest="Proposal digest", continuation_fingerprint="Task fingerprint",
+        continuation_revision="Expected revision", continuation_deadline="First claim before",
+        continuation_approve_word="APPROVE", continuation_reject_word="REJECT",
+        continuation_approve_effect="records that this exact proposal is approved. It does not queue, approve or run the task, and it is not run authorization: those stay separate steps. The decision can be used once.",
+        continuation_reject_effect="records that this exact proposal is rejected. The task stays a readable draft that cannot run. A decision cannot be changed afterwards.",
+        continuation_missing="refused: no continuation is bound to that task.",
+        continuation_mismatch="The stored proposal, fingerprint or revision differs from what is shown above, so this decision will be refused.",
+        continuation_checkbox_approve="I approve this exact proposal", continuation_checkbox_reject="I reject this exact proposal",
         generic_head="Approve action", operation="Operation",
         missing="refused: the task was not found.",
         changed="This task changed after it was read, so this approval will be refused.",
@@ -154,6 +164,16 @@ COPY = {
         requeue_refused="se rechaza: solo se reencola una tarea en error.",
         send_head="Enviar mensaje de Telegram", send_effect="envía el mensaje de abajo fuera de esta máquina; no se puede retirar.",
         parse_mode="interpretado como {mode}",
+        continuation_head="Registrar una decisión sobre una propuesta preparada", continuation_planet="Planeta",
+        continuation_object="Objeto", continuation_work="Trabajo / paso", continuation_outcome="Decisión", continuation_proposal="Propuesta",
+        continuation_digest="Digest de la propuesta", continuation_fingerprint="Huella de la tarea",
+        continuation_revision="Revisión esperada", continuation_deadline="Primer claim antes de",
+        continuation_approve_word="APROBAR", continuation_reject_word="RECHAZAR",
+        continuation_approve_effect="registra que esta propuesta exacta queda aprobada. No encola, aprueba ni ejecuta la tarea, y no es autorización de ejecución: siguen siendo pasos separados. La decisión se usa una sola vez.",
+        continuation_reject_effect="registra que esta propuesta exacta queda rechazada. La tarea sigue como borrador legible que no puede ejecutarse. Una decisión no se puede cambiar después.",
+        continuation_missing="se rechaza: esa tarea no tiene una continuación.",
+        continuation_mismatch="La propuesta, la huella o la revisión guardadas difieren de lo mostrado arriba, así que esta decisión será rechazada.",
+        continuation_checkbox_approve="Apruebo esta propuesta exacta", continuation_checkbox_reject="Rechazo esta propuesta exacta",
         generic_head="Aprobar acción", operation="Operación",
         missing="se rechaza: no se encontró la tarea.",
         changed="La tarea cambió después de leerla, así que esta aprobación será rechazada.",
@@ -825,19 +845,83 @@ def _generic(copy, name, args):
     return _head(copy, copy["generic_head"], rows, [])
 
 
-RENDERERS = {"task.archive": _archive, "task.create": _create, "task.update": _update,
+def _continuation_resolve(copy, args):
+    """Built from what is stored, never from caller prose: the outcome, the exact proposal digest, the
+    task fingerprint and the expected revision are the ones the decision will be bound to."""
+    import solar_state
+
+    try:
+        with solar_state.read_session() as store:
+            snapshot = store.continuation_confirmation_snapshot(args)
+            task, wait = snapshot["task"], snapshot["continuation"]
+    except solar_state.ContinuationError as exc:
+        raise OperationError(exc.code, str(exc)) from None
+    except Exception:
+        raise OperationError("continuation_confirmation_unavailable",
+                             "The persisted decision presentation could not be verified; no form was issued.") from None
+    if task is None or wait is None:
+        raise OperationError("continuation_not_found", copy["continuation_missing"])
+    values = task_views._values(task)
+    approve = args["outcome"] == "approve"
+    rows = [(copy["task"], _line(task["title"], _VALUE)),
+            (copy["continuation_planet"], _line(values.get("planet"), _VALUE)),
+            (copy["continuation_work"], _line(f"{wait['work_ref']} / {wait['step_id']}", _VALUE)),
+            (copy["continuation_outcome"], copy["continuation_approve_word"] if approve else copy["continuation_reject_word"]),
+            (copy["continuation_proposal"], _line(wait["proposal_ref"], _VALUE)),
+            (copy["continuation_digest"], args["proposal_digest"]),
+            (copy["continuation_fingerprint"], args["task_fingerprint"]),
+            (copy["continuation_revision"], str(args["expected_revision"])),
+            (copy["continuation_deadline"], _line(wait["claim_before"]) if wait["claim_before"] else None),
+            (copy["continuation_object"], _line(task["object"], _VALUE)),
+            (copy["effect"], copy["continuation_approve_effect" if approve else "continuation_reject_effect"])]
+    notes = []
+    if (args["proposal_digest"] != wait["proposal_digest"] or args["task_fingerprint"] != wait["task_fingerprint"]
+            or args["expected_revision"] != wait["revision"]):
+        raise OperationError("continuation_confirmation_mismatch", copy["continuation_mismatch"])
+    return _head(copy, copy["continuation_head"], rows, notes)
+
+
+RENDERERS = {"continuation.prepare": lambda copy, args: _generic(copy, "continuation.prepare", args),
+             "continuation.resolve": _continuation_resolve, "task.archive": _archive, "task.create": _create, "task.update": _update,
              "task.schedule": _schedule, "task.approve": _approve, "task.authorize_run": _authorize, "task.cancel": _cancel,
              "task.requeue": _requeue, "task.return_to_draft": _return_to_draft,
              "async_execution.propose": _async_propose, "async_execution.apply": _async_apply,
              "telegram.send": _telegram}
 
 
-def render(name: str, arguments: dict, *, seconds: int, lang: str | None = None) -> tuple[str, str]:
+def _render(name: str, arguments: dict, *, seconds: int, lang: str | None = None) -> tuple[str, str]:
     """(message, localized checkbox title) for one validated operation."""
     lang = lang or language()
     copy = dict(COPY[lang], lang=lang)
     try:
         body = RENDERERS[name](copy, arguments) if name in RENDERERS else _generic(copy, name, arguments)
-    except Exception:  # noqa: BLE001 - never block the prompt; fall back to the plain argument list
+    except OperationError:
+        if name == "continuation.resolve":
+            raise
         body = _generic(copy, name, arguments)
-    return body + "\n\n" + copy["footer"].format(seconds=seconds), copy["approve_title"]
+    except Exception:  # noqa: BLE001 - never block the prompt; fall back to the plain argument list
+        if name == "continuation.resolve":
+            raise OperationError("continuation_confirmation_unavailable",
+                                 "The exact decision form could not be rendered; no form was issued.") from None
+        body = _generic(copy, name, arguments)
+    title = copy["approve_title"]
+    if name == "continuation.resolve" and "outcome" in arguments:
+        # The checkbox confirms the displayed outcome, not a generic action.
+        title = copy["continuation_checkbox_approve" if arguments["outcome"] == "approve"
+                     else "continuation_checkbox_reject"]
+    return body + "\n\n" + copy["footer"].format(seconds=seconds), title
+
+
+
+def render(name: str, arguments: dict, *, seconds: int, lang: str | None = None) -> tuple[str, str]:
+    """Continuation confirmation fails closed across every presentation stage, including language,
+    checkbox and footer. Other operations retain their existing rendering behavior."""
+    if name != "continuation.resolve":
+        return _render(name, arguments, seconds=seconds, lang=lang)
+    try:
+        return _render(name, arguments, seconds=seconds, lang=lang)
+    except OperationError:
+        raise
+    except Exception:
+        raise OperationError("continuation_confirmation_unavailable",
+                             "The exact decision form could not be rendered; no form was issued.") from None
