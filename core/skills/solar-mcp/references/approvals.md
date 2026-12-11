@@ -166,6 +166,8 @@ solar approve task.authorize_run <task id or prefix of 8+ characters>
 solar approve async_execution.propose --global-capacity 4 [--provider-limit codex=2]
 solar approve async_execution.apply
 solar approve telegram.send --chat-id <id> --text "..."
+solar approve continuation.resolve <task id or prefix> approve|reject [--comment TEXT]
+solar approve --pending     # read only: waits that still have no decision
 ```
 
 The command shows exactly what will run (the same text as the form for the fields they share, plus

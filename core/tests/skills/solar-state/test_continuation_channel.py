@@ -120,7 +120,7 @@ def test_a_deadline_that_passed_closes_the_question(store, monkeypatch):
 # -- matching and classifying a reply ---------------------------------------------------------------------
 
 @pytest.mark.parametrize("text,kind,rest", [
-    ("yes", "yes", ""), ("Sí, adelante", "yes", "adelante"), ("OK go", "yes", "go"),
+    ("yes", "yes", ""), ("Sí, adelante", "yes", "adelante"), ("OK go", "comment", "OK go"), ("ok", "comment", "ok"),
     ("no, falta el presupuesto", "no", "falta el presupuesto"), ("Rechazar.", "no", ""),
     ("noted, thanks", "comment", "noted, thanks"), ("maybe yes", "comment", "maybe yes"),
     ("¿y si lo movemos al lunes?", "comment", "¿y si lo movemos al lunes?"), ("", "comment", ""),
@@ -131,7 +131,7 @@ def test_only_a_clear_first_word_decides(text, kind, rest):
 
 def test_a_yes_records_the_decision_bound_to_what_the_question_said(store):
     made = asked(store)
-    out = reply(store, "yes, ship it")
+    out = reply(store, "yes, ship it", reply_to="900")
     assert out["handled"] and out["result"] == "approved" and "approved" in out["reply_text"]
     receipt = out["receipt"]
     assert receipt["via"] == "gateway_telegram" and receipt["comment"] == "ship it"
@@ -145,7 +145,7 @@ def test_a_yes_records_the_decision_bound_to_what_the_question_said(store):
 
 def test_a_no_records_a_rejection_in_spanish_when_asked_to(store):
     asked(store)
-    out = reply(store, "no, falta el presupuesto", lang="es")
+    out = reply(store, "no, falta el presupuesto", reply_to="900", lang="es")
     assert out["result"] == "rejected" and out["reply_text"].startswith("Registrado: rechazado")
     assert out["receipt"]["comment"] == "falta el presupuesto"
 
@@ -159,7 +159,7 @@ def test_free_text_is_a_comment_and_the_wait_stays_open(store):
     assert [c["text"] for c in view["comments"]] == ["Can we add the Q3 numbers first?"]
     assert view["comments"][0]["channel"] == "telegram"
     assert store.task_status(made["task_id"]) == "draft"
-    assert reply(store, "ok")["result"] == "approved"                    # the same wait can still be decided
+    assert reply(store, "yes")["result"] == "approved"                   # the same wait can still be decided
     with pytest.raises(ContinuationError) as caught:
         store.continuation_comment(made["task_id"], channel="telegram", conversation=CHAT, message_ref="9",
                                    text="too late")
@@ -248,3 +248,29 @@ def test_pending_lists_waits_oldest_first_with_their_question(store):
                                     proposal_digest=PROPOSAL, task_fingerprint=first["task_fingerprint"],
                                     expected_revision=1))
     assert [r["task_id"] for r in store.continuation_pending()] == [second["task_id"]]
+
+
+def test_without_a_reply_target_a_sentence_never_decides(store):
+    made = asked(store)
+    out = reply(store, "no, cancel the other thing")
+    assert out["result"] == "comment" and "reply to the question's own message" in out["reply_text"]
+    assert reply(store, "ok thanks")["result"] == "comment"
+    assert store.continuation_view(made["task_id"])["state"] == "waiting"
+    assert reply(store, "No.")["result"] == "rejected"                  # the bare word does
+
+
+def test_a_late_answer_to_a_closed_question_is_told_so_and_decides_nothing(store):
+    made = asked(store)
+    assert reply(store, "yes")["result"] == "approved"
+    late = reply(store, "no", message_ref="950", reply_to="900")
+    assert late["handled"] and late["result"] == "closed" and "already has a decision" in late["reply_text"]
+    assert store.continuation_view(made["task_id"])["state"] == "approved"
+    assert reply(store, "yes", reply_to="12345") == dict(handled=False)  # some unrelated message
+
+
+def test_a_question_without_a_message_id_is_never_matched(store):
+    made = prepare(store)
+    store.continuation_record_question(made["task_id"], channel="telegram", conversation=CHAT,
+                                       message_ref=None, text="q")
+    assert store.continuation_open_questions("telegram", CHAT) == []
+    assert reply(store, "yes") == dict(handled=False)

@@ -18,15 +18,22 @@ import operations
 _SKILLS = Path(__file__).resolve().parents[2]
 
 TEXTS = {
-    "en": "Question about: {title}\n\n{question}\n\nProposal: {proposal} ({digest})\n"
+    "en": "Question about: {title}\n\n{question}\n\nObject: {object}\nScope: {scope}\nEffect: {effect}\n"
+          "Proposal: {proposal} ({digest})\n"
           "Reply to this message: yes or no, with an optional comment. Any other text is kept as a comment.",
-    "es": "Pregunta sobre: {title}\n\n{question}\n\nPropuesta: {proposal} ({digest})\n"
+    "es": "Pregunta sobre: {title}\n\n{question}\n\nObjeto: {object}\nAlcance: {scope}\nEfecto: {effect}\n"
+          "Propuesta: {proposal} ({digest})\n"
           "Responde a este mensaje: sí o no, con un comentario opcional. Cualquier otro texto se guarda como comentario.",
 }
 
 
-def _text(lang: str, title: str, question: str, proposal: str, digest: str) -> str:
-    return TEXTS.get(lang, TEXTS["en"]).format(title=title, question=question, proposal=proposal, digest=digest[:12])
+def _text(lang: str, task: dict, question: str, proposal: str, digest: str) -> str:
+    """The question plus what approving it would allow, so a yes is never given blind."""
+    def shown(value):
+        return " ".join(str(value or "—").split())[:200]
+    return TEXTS.get(lang, TEXTS["en"]).format(
+        title=shown(task.get("title")), question=question, object=shown(task.get("object")),
+        scope=shown(task.get("scope")), effect=shown(task.get("effect")), proposal=proposal, digest=digest[:12])
 
 
 def send_question(task_id: str, *, lang: str = "en") -> dict:
@@ -46,8 +53,7 @@ def send_question(task_id: str, *, lang: str = "en") -> dict:
                 "AND kind = 'question'", (view["continuation_id"],)).fetchone()
             if already:
                 return dict(status="already_sent")
-            title = (task.get("title") or "").strip() or task_id
-            text = _text(lang, title, view["question"], view["proposal_ref"], view["proposal_digest"])
+            text = _text(lang, task, view["question"], view["proposal_ref"], view["proposal_digest"])
         try:
             env, chat_id = operations._telegram_preflight({})
         except RuntimeError as exc:

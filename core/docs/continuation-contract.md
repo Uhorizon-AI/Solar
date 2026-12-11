@@ -44,8 +44,14 @@ button is one case of that. Free text is the normal case.
    the message it replies to, or the only open question of that chat. Several open questions and
    no reply target are never guessed: the person is asked to reply to the question's message.
    No open question: the message goes to the router as before.
-   - A first word that is a clear yes (`yes`, `si`, `sí`, `ok`, `approve`, `aprobar`) or a clear
-     no (`no`, `reject`, `rechazar`) records that decision, and the rest of the text is kept as its comment.
+   - A first word that is a clear yes (`yes`, `si`, `sí`, `approve`, `aprobar`) or a clear no (`no`,
+     `reject`, `rechazar`) records that decision and the rest of the text is kept as its comment, but only
+     when the message replies to the question's own message. Without a reply target only the bare word decides;
+     a sentence is kept as a comment and the person is told to reply to the question. Weak words (`ok`, `vale`)
+     never decide.
+   - The notice shows the object, scope and effect of the proposal, so a yes is not given blind.
+   - A reply to a question that is no longer open (decided, expired) is answered as closed and decides nothing.
+   - A question whose Telegram message id could not be read is recorded but never matched: decide it by another path.
    - Anything else is stored as a **comment** on the wait. The wait stays open and Solar says so.
    - The decision uses the proposal digest, fingerprint and revision recorded with the question,
      not the current ones: if the proposal changed since, the answer is refused and the person told.
@@ -114,8 +120,9 @@ invalid binding is refused before insertion; generic updates cannot queue or act
 `continuation.resolve` is A2 with `client_consent=false` and `native_only`: only a grant the
 server issued from an accepted native form for this exact operation and these exact arguments
 authorizes it. A generic exact-scope grant, a forged id or caller fields (actor, booleans) do
-not. It is not in the operator channel (`solar approve`) and has no fallback: without native
-elicitation it is refused.
+not. It is not an operator-channel operation and has no generic fallback: without native
+elicitation the MCP call is refused. The same decision can be recorded by the person through two other paths
+(a reply on the configured chat, `solar approve continuation.resolve`), described under "Asking and answering".
 
 Trust boundary: "native" is a property of the server's own elicitation callback, recorded as a field
 of the grant file. Grant files live in a directory the same OS user can write, exactly like every
@@ -172,4 +179,4 @@ item: Solar does not sync, close, migrate or notify it. Without an adapter atten
 visibility, and closing or reading an attention item never approves anything.
 
 Out of scope: data signals, adapters, dependency engines, adaptive scheduling, recurring
-continuations, remote identity, an operator CLI route, notifications, project management.
+continuations, per-sender identity (the chat is the boundary: use a private chat), other notification channels, project management.

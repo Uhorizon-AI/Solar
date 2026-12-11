@@ -55,6 +55,7 @@ def test_a_question_is_sent_once_to_the_configured_chat_and_recorded(env, sender
     assert first["notice"]["status"] == "sent" and first["notice"]["message_ref"] == "777"
     assert len(sender) == 1 and sender[0]["chat"] == "4242" and sender[0]["mode"] == "none"
     assert "Ship the weekly report?" in sender[0]["text"] and "proposal-1" in sender[0]["text"]
+    assert "Object: report" in sender[0]["text"] and "Effect: one file" in sender[0]["text"]
     again = prepare(question="Ship the weekly report?")
     assert again["created"] is False and again["notice"]["status"] == "already_sent"
     assert len(sender) == 1

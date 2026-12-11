@@ -3354,7 +3354,8 @@ class _ContinuationMixin:
         found = []
         rows = self.conn.execute(
             "SELECT m.* FROM continuation_messages m WHERE m.channel = ? AND m.conversation = ? "
-            "AND m.direction = 'out' AND m.kind = 'question' ORDER BY m.id DESC", (channel, conversation)).fetchall()
+            "AND m.direction = 'out' AND m.kind = 'question' AND m.message_ref IS NOT NULL "
+            "ORDER BY m.id DESC", (channel, conversation)).fetchall()
         seen = set()
         for message in rows:
             if message["continuation_id"] in seen:
@@ -3372,6 +3373,21 @@ class _ContinuationMixin:
                               task_fingerprint=message["task_fingerprint"], revision=message["revision"],
                               proposal_ref=wait["proposal_ref"], question=wait["question"]))
         return found
+
+    def continuation_question_by_ref(self, channel: str, conversation: str, message_ref: str) -> Optional[dict]:
+        """The wait a sent question belongs to, open or not, so a late answer can be told it is closed."""
+        message = self.conn.execute(
+            "SELECT continuation_id FROM continuation_messages WHERE channel = ? AND conversation = ? "
+            "AND message_ref = ? AND direction = 'out' AND kind = 'question'",
+            (channel, conversation, message_ref)).fetchone()
+        if message is None:
+            return None
+        wait = self.conn.execute("SELECT * FROM continuations WHERE id = ?", (message["continuation_id"],)).fetchone()
+        task = self.conn.execute("SELECT title FROM tasks WHERE id = ?", (wait["task_id"],)).fetchone() if wait else None
+        if wait is None or task is None:
+            return None
+        decided = wait["state"] != "waiting" or bool(wait["first_claim_at"])
+        return dict(task_id=wait["task_id"], title=task["title"], state=wait["state"] if decided else "waiting")
 
     def continuation_comment(self, task_id: str, *, channel: str, conversation: str,
                              message_ref: Optional[str], text: str) -> dict:
