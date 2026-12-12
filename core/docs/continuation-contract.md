@@ -63,10 +63,35 @@ button is one case of that. Free text is the normal case.
 5. **Three ways to decide, one result.** Each writes the same decision and receipt and
    records how it arrived in `via`: `native_form` (MCP form), `gateway_telegram` (step 3) and
    `operator_cli` (`solar approve continuation.resolve`, which needs a real terminal and your
-   typed `yes`; `solar approve --pending` lists the waits that still have no decision). An agent can use none
-   of them: the MCP operation stays native-only, the gateway needs the n8n secret and an allow-listed chat,
-   and the terminal needs a controlling tty. The residual risk is the same as for every other approval
-   secret kept on the machine.
+   typed `yes`; `solar approve --pending` lists the waits that still have no decision). The MCP operation
+   stays native-only for an agent; the gateway needs the n8n secret and an allow-listed chat (the chat, not
+   an individual sender, is what it authenticates); and the terminal needs a controlling tty. A tty proves a
+   terminal is attached, not that a person is typing: a process allowed to create and drive a pseudo-terminal
+   under the same OS user could type `yes`, so the terminal path is trusted local operator access. The residual
+   risk is the same as for every other approval secret kept on the machine.
+6. **Comments are kept whole or refused.** An answer is at most 2000 characters and a wait keeps at most 50
+   comments; beyond that nothing is recorded and the person is told, so `view=continuation` always returns every
+   comment in full. The notice is built from one read snapshot of the task and wait, and the binding recorded
+   with it is the one that snapshot showed: an answer against a different binding is `stale`.
+
+### Delivery and recovery
+
+Before launching the sender, one short SQLite write transaction checks the live wait,
+renders the question and reserves its continuation id and revision in `continuation_messages`.
+The reservation includes the destination, exact text, digest and fingerprint. The transaction
+ends before network I/O. A concurrent caller cannot send while that attempt is outstanding.
+A decision or retirement during delivery cannot be recalled from Telegram. Replies still
+require an open wait and a matching binding.
+
+- `sent` with a message id links replies. Repeated preparation reports `already_sent`.
+  Success without an id reports `sent_unlinked` and also blocks resending.
+- A confirmed failure to start the sender records `failed`. A later preparation may try again.
+- `uncertain` covers an in-flight attempt, interruption, timeout, nonzero sender exit or lost
+  local confirmation. It survives restart without a lease or automatic resend. Inspect the
+  configured chat and the current proposal, then use the native form or human terminal to
+  decide the existing wait. Do not rely on an unlinked chat reply or delete the reservation.
+  Audit and conversation logs can be incomplete after a crash. SQLite cannot guarantee
+  exactly-once delivery across Telegram.
 
 ## Occurrence key and preparation fingerprint
 
@@ -87,7 +112,7 @@ The occurrence key is `(workspace id, physical planet path, work_ref, step_id)`.
   completed. The same key with a different `P` is `continuation_conflict`.
 - Tables: `continuations` (`UNIQUE(task_id)`, `UNIQUE(workspace_id, planet_path, work_ref,
   step_id)`, task foreign key) and `continuation_receipts`. Schema v10 is additive and
-  backed up; v11 (the question and `continuation_messages`) is additive over it. Code that speaks an older
+  backed up; v11 (the question and `continuation_messages`) adds to it. Schema v12 adds delivery state and preserves prior sends, including unlinked ones. Code that speaks an older
   version refuses a newer base, so it cannot claim a pending continuation. Downgrading a SHA is not data rollback: restoring an older backup is a
   separate recovery decision that may discard later writes.
 
@@ -174,8 +199,10 @@ capacity or drain priority.
 
 `solar_search ... view=continuation` and the `continuation` block of `detail` and `status`
 show the condition (`waiting`, `approved`, `rejected`, `expired`, `consumed`,
-`recovery_required`, `invalid`), a stable reason, the exact proposal and task references, the
-next owner and the wait age. `escalation_ref` is an opaque reference to the planet's attention
+`recovery_required`, `retired`, `invalid`), a stable reason, the exact proposal and task references, the
+next owner and the wait age. A terminal task before first claim is `retired`
+(`continuation_retired`, not ready, owned by the planet). Its decision state and receipts
+remain historical. Retirement never frees the occurrence or clears a claim. `escalation_ref` is an opaque reference to the planet's attention
 item: Solar does not sync, close, migrate or notify it. Without an adapter attention is passive
 visibility, and closing or reading an attention item never approves anything.
 

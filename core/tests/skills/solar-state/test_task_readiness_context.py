@@ -195,7 +195,7 @@ def test_v9_migration_adds_error_recovery_without_changing_tasks(ready):
         store.conn.execute("DROP TABLE continuations")
         store.conn.execute("PRAGMA user_version=8")
     with solar_state.cutover(ready) as cut:
-        assert cut.upgrade_schema()["to_version"] == 11
+        assert cut.upgrade_schema()["to_version"] == 12
     with solar_state.session() as store:
         assert store.task_get(task) == before
         assert store.conn.execute("SELECT 1 FROM transitions WHERE from_status='error' AND to_status='draft'").fetchone()

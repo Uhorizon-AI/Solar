@@ -292,3 +292,71 @@ def test_a_reply_to_an_older_question_of_a_still_open_wait_still_counts(store):
                                        message_ref="930", text="asked again")
     out = reply(store, "yes", message_ref="931", reply_to="900")
     assert out["result"] == "approved"
+
+
+# -- review of 69c6f84 ---------------------------------------------------------------------------------
+
+def test_comments_are_returned_whole_and_never_cut(store):
+    made = asked(store)
+    long = "x" * 1990 + " restriction: do not send before Friday"[:10]
+    reply(store, long[:2000], message_ref="940", reply_to="900")
+    seen = store.continuation_view(made["task_id"])["comments"]
+    assert seen[0]["text"] == long[:2000] and len(seen[0]["text"]) == 2000
+
+
+def test_an_answer_too_long_to_keep_whole_is_refused_and_nothing_is_recorded(store):
+    made = asked(store)
+    out = reply(store, "no " + "y" * 2100, message_ref="941")
+    assert out["result"] == "too_long" and "2000" in out["reply_text"]
+    assert store.continuation_view(made["task_id"])["comments"] == []
+    assert store.continuation_view(made["task_id"])["state"] == "waiting"
+    with pytest.raises(ContinuationError) as caught:
+        store.continuation_resolve(dict(task_id=made["task_id"], outcome="approve", request_key="k",
+                                        proposal_digest=PROPOSAL, task_fingerprint=made["task_fingerprint"],
+                                        expected_revision=1), comment="z" * 2001)
+    assert caught.value.code == "continuation_comment_too_long"
+    assert store.continuation_view(made["task_id"])["state"] == "waiting"
+
+
+def test_the_first_comment_never_disappears_behind_later_ones(store):
+    made = asked(store)
+    reply(store, "Do not send before Friday", message_ref="950", reply_to=None)
+    for index in range(49):
+        reply(store, f"note {index}", message_ref=str(951 + index), reply_to=None)
+    comments = store.continuation_view(made["task_id"])["comments"]
+    assert len(comments) == 50 and comments[0]["text"] == "Do not send before Friday"
+    over = reply(store, "one more", message_ref="2000", reply_to=None)
+    assert over["result"] == "limit" and "50" in over["reply_text"]
+    assert len(store.continuation_view(made["task_id"])["comments"]) == 50
+    assert reply(store, "yes", message_ref="2001")["result"] == "approved"          # deciding still works
+
+
+def test_the_notice_snapshot_is_one_consistent_read(store):
+    made = prepare(store)
+    snap = store.continuation_notice_snapshot(made["task_id"])
+    assert snap["view"]["condition"] == "waiting" and snap["task"]["id"] == made["task_id"]
+    assert not store.conn.in_transaction
+
+
+def test_an_answer_is_bound_to_what_the_notice_showed_not_to_a_restored_task(store):
+    made = prepare(store)
+    shown = dict(revision=1, digest=PROPOSAL, fingerprint="f" * 64)          # what a changed task showed
+    store.continuation_record_question(made["task_id"], channel="telegram", conversation=CHAT,
+                                       message_ref="970", text="q", binding=shown)
+    out = reply(store, "yes", message_ref="971", reply_to="970")
+    assert out["result"] == "stale" and store.continuation_view(made["task_id"])["state"] == "waiting"
+
+
+@pytest.mark.parametrize("ref, expected", [("900", "already_sent"), (None, "sent_unlinked")])
+def test_v11_upgrade_preserves_prior_sends(ready, workspace, ref, expected):
+    with solar_state.session(ready, auto_backup=False) as store:
+        made = asked(store, message_ref=ref)
+        store.conn.execute("ALTER TABLE continuation_messages DROP COLUMN delivery")
+        store.conn.execute("PRAGMA user_version = 11")
+    with solar_state.cutover(ready) as cut:
+        result = cut.upgrade_schema()
+        assert result["from_version"] == 11 and result["to_version"] == 12 and result["backup"]
+    with solar_state.session(ready, auto_backup=False) as store:
+        assert store.continuation_reserve_question(made["task_id"], CHAT, None)["status"] == expected
+        if ref:
+            assert reply(store, "yes")["result"] == "approved"

@@ -196,7 +196,8 @@ def preflight(tool: str, arguments: dict, registry: dict) -> Verdict:
             if spec.get("native_only"):
                 return Verdict(False, "approval_required",
                                "This decision requires a client connection with native confirmation. "
-                               "No operator or generic host approval fallback is supported.", A2, tool, checks)
+                               "No generic host approval is supported; the person can also decide with "
+                               "`solar approve continuation.resolve` in a terminal or by replying on the configured chat.", A2, tool, checks)
             what = ("This verb sends outside the machine"
                     if spec.get("external_communication") else "This verb mutates state")
             return Verdict(False, "approval_required",

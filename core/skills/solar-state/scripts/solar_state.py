@@ -389,6 +389,13 @@ MIGRATIONS += ("""
     CREATE INDEX continuation_messages_chat ON continuation_messages (channel, conversation, direction, id)
 """,)
 
+# v12: legacy outgoing rows already represent a send, even when its id was lost.
+MIGRATIONS += ("""
+    ALTER TABLE continuation_messages ADD COLUMN delivery TEXT
+        CHECK (delivery IN ('uncertain', 'failed', 'sent'));
+    UPDATE continuation_messages SET delivery = 'sent' WHERE direction = 'out'
+""",)
+
 SCHEMA_VERSION = len(MIGRATIONS)
 
 
@@ -2882,6 +2889,10 @@ def parse_continuation_policy(raw: Any) -> dict:
 
 
 CONTINUATION_QUESTION_MAX = 1000
+# What a person writes back is kept whole or refused, never cut: a restriction in the tail of a comment
+# must not vanish from what the planet reads. Bounded so the read surface stays small.
+CONTINUATION_COMMENT_MAX = 2000
+CONTINUATION_COMMENTS_MAX = 50
 _CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f]")
 
 
@@ -3095,13 +3106,16 @@ def _continuation_message_row(conn, row, direction: str, kind: str, message: dic
     text = str(message.get("text") or "").strip()
     if not text:
         raise ContinuationError("continuation_invalid", "a recorded message has text")
+    if direction == "in" and len(text) > CONTINUATION_COMMENT_MAX:
+        raise ContinuationError("continuation_comment_too_long",
+                                f"an answer is at most {CONTINUATION_COMMENT_MAX} characters; nothing was recorded")
     placed = conn.execute(
         "INSERT OR IGNORE INTO continuation_messages (continuation_id, direction, kind, channel, conversation, "
-        "message_ref, proposal_digest, task_fingerprint, revision, text, recorded_at) "
-        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        "message_ref, proposal_digest, task_fingerprint, revision, text, recorded_at, delivery) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         (row["id"], direction, kind, str(message["channel"]), str(message["conversation"]),
          str(message["message_ref"]) if message.get("message_ref") else None, digest, fingerprint, revision,
-         text[:4000], _now()))
+         text[:4000], _now(), "sent" if direction == "out" else None))
     return placed.rowcount == 1
 
 
@@ -3317,7 +3331,11 @@ class _ContinuationMixin:
                            revision_before=row["revision"], revision_after=row["revision"] + 1,
                            recorded_at=moment, via=via)
             if comment:
-                receipt["comment"] = comment[:CONTINUATION_QUESTION_MAX]
+                if len(comment) > CONTINUATION_COMMENT_MAX:
+                    raise ContinuationError("continuation_comment_too_long",
+                                            f"a comment is at most {CONTINUATION_COMMENT_MAX} characters; "
+                                            "nothing was decided")
+                receipt["comment"] = comment
             changed = conn.execute("UPDATE continuations SET state = ?, resolved_at = ?, revision = revision + 1 "
                                    "WHERE id = ? AND state = 'waiting'", (state, moment, row["id"]))
             if changed.rowcount != 1:
@@ -3336,17 +3354,22 @@ class _ContinuationMixin:
         return dict(receipt, request_key=arguments["request_key"])
 
     def continuation_record_question(self, task_id: str, *, channel: str, conversation: str,
-                                     message_ref: Optional[str], text: str) -> bool:
+                                     message_ref: Optional[str], text: str,
+                                     binding: Optional[dict] = None) -> bool:
         """Record that the question of a wait was sent, with the proposal digest, task fingerprint and
-        revision it referred to: an answer is bound to those, not to whatever the wait is by then."""
+        revision it referred to: an answer is bound to those, not to whatever the wait is by then.
+        `binding` (revision, digest, fingerprint) is what the sent text was built from; without it the
+        current row is used."""
         with _transaction(self.conn) as conn:
             row = conn.execute("SELECT * FROM continuations WHERE task_id = ?", (task_id,)).fetchone()
             if row is None:
                 raise ContinuationError("continuation_not_found", "no continuation is bound to that task")
+            bound = binding or dict(revision=row["revision"], digest=row["proposal_digest"],
+                                    fingerprint=row["task_fingerprint"])
             return _continuation_message_row(
                 conn, row, "out", "question",
                 dict(channel=channel, conversation=conversation, message_ref=message_ref, text=text),
-                revision=row["revision"], digest=row["proposal_digest"], fingerprint=row["task_fingerprint"])
+                revision=bound["revision"], digest=bound["digest"], fingerprint=bound["fingerprint"])
 
     def continuation_open_questions(self, channel: str, conversation: str) -> list[dict]:
         """Waits in this conversation that were asked and have no decision yet, newest question first.
@@ -3405,6 +3428,11 @@ class _ContinuationMixin:
             if row["state"] != "waiting":
                 raise ContinuationError("continuation_already_resolved",
                                         "a decision is already recorded; a comment can no longer be added")
+            held = conn.execute("SELECT COUNT(*) FROM continuation_messages WHERE continuation_id = ? "
+                                "AND direction = 'in' AND kind = 'comment'", (row["id"],)).fetchone()[0]
+            if held >= CONTINUATION_COMMENTS_MAX:
+                raise ContinuationError("continuation_comment_limit",
+                                        f"a wait keeps at most {CONTINUATION_COMMENTS_MAX} comments; decide it")
             new = _continuation_message_row(
                 conn, row, "in", "comment",
                 dict(channel=channel, conversation=conversation, message_ref=message_ref, text=text),
@@ -3429,12 +3457,61 @@ class _ContinuationMixin:
                             proposal_digest=wait["proposal_digest"], task_fingerprint=wait["task_fingerprint"]))
         return out
 
-    def continuation_comments(self, continuation_id: str, limit: int = 20) -> list[dict]:
+    def continuation_comments(self, continuation_id: str) -> list[dict]:
+        """Every comment of a wait, oldest first and whole (writes refuse what would not fit)."""
         rows = self.conn.execute(
             "SELECT channel, message_ref, text, recorded_at FROM continuation_messages WHERE continuation_id = ? "
-            "AND direction = 'in' AND kind = 'comment' ORDER BY id DESC LIMIT ?", (continuation_id, limit)).fetchall()
-        return [dict(channel=r["channel"], message_ref=r["message_ref"], text=r["text"][:CONTINUATION_QUESTION_MAX],
-                     recorded_at=r["recorded_at"]) for r in reversed(rows)]
+            "AND direction = 'in' AND kind = 'comment' ORDER BY id", (continuation_id,)).fetchall()
+        return [dict(channel=r["channel"], message_ref=r["message_ref"], text=r["text"],
+                     recorded_at=r["recorded_at"]) for r in rows]
+
+    def continuation_notice_snapshot(self, task_id: str) -> dict:
+        """Read the task and wait together, sharing the reservation transaction when present."""
+        if self.conn.in_transaction:
+            return dict(task=self.task_get(task_id), view=self.continuation_view(task_id))
+        self.conn.execute("BEGIN")
+        try:
+            return dict(task=self.task_get(task_id), view=self.continuation_view(task_id))
+        finally:
+            self.conn.execute("ROLLBACK")
+
+    def continuation_reserve_question(self, task_id: str, conversation: str, render) -> dict:
+        """Serialize check and insert. A crash at any point after commit means uncertain delivery."""
+        with _transaction(self.conn) as conn:
+            snapshot = self.continuation_notice_snapshot(task_id)
+            view, task = snapshot["view"], snapshot["task"]
+            if not view or not task or not view.get("question"):
+                return dict(status="no_question")
+            if view["condition"] != "waiting":
+                return dict(status="not_waiting", reason=view["reason"])
+            prior = conn.execute(
+                "SELECT delivery, message_ref FROM continuation_messages WHERE continuation_id = ? "
+                "AND revision = ? AND direction = 'out' AND kind = 'question' AND channel = 'telegram' "
+                "AND delivery IS NOT 'failed' ORDER BY id DESC LIMIT 1",
+                (view["continuation_id"], view["revision"])).fetchone()
+            if prior:
+                if prior["message_ref"]:
+                    return dict(status="already_sent")
+                return dict(status="sent_unlinked" if prior["delivery"] == "sent" else "uncertain",
+                            reason="Do not resend. Check the chat and decide with the native form.")
+            text = render(task, view)
+            attempt = conn.execute(
+                "INSERT INTO continuation_messages (continuation_id, direction, kind, channel, conversation, "
+                "proposal_digest, task_fingerprint, revision, text, recorded_at, delivery) "
+                "VALUES (?, 'out', 'question', 'telegram', ?, ?, ?, ?, ?, ?, 'uncertain')",
+                (view["continuation_id"], conversation, view["proposal_digest"], view["task_fingerprint"],
+                 view["revision"], text, _now()))
+            return dict(status="reserved", attempt=attempt.lastrowid, text=text)
+
+    def continuation_finish_question(self, attempt: int, *, sent: bool, message_ref=None) -> None:
+        """Only a known pre-launch failure may release the question for a later attempt."""
+        with _transaction(self.conn) as conn:
+            changed = conn.execute(
+                "UPDATE continuation_messages SET delivery = ?, message_ref = ?, recorded_at = ? "
+                "WHERE id = ? AND delivery = 'uncertain'",
+                ("sent" if sent else "failed", message_ref if sent else None, _now(), attempt))
+            if not changed.rowcount:
+                raise StateError("question reservation not found")
 
     def continuation_view(self, task_id: str) -> Optional[dict]:
         """What a reader sees: the condition, a stable reason, exact refs, the next owner and how
@@ -3455,6 +3532,10 @@ class _ContinuationMixin:
         elif row["first_claim_at"]:
             condition = "recovery_required" if status in ("queued", "error", "draft", "planned") else "consumed"
             reason = "continuation_recovery_required" if condition == "recovery_required" else "continuation_consumed"
+        elif status in TERMINAL_STATUSES:
+            condition, reason = "retired", "continuation_retired"
+        elif row["state"] == "waiting" and status not in _CONTINUATION_PRE_CLAIM:
+            condition, reason = "invalid", "continuation_not_approved"
         elif row["state"] == "rejected":
             condition, reason = "rejected", "continuation_rejected"
         elif _continuation_expired(row):

@@ -38,23 +38,14 @@ def _text(lang: str, task: dict, question: str, proposal: str, digest: str) -> s
 
 
 def send_question(task_id: str, *, lang: str = "en") -> dict:
-    """{'status': 'sent'|'already_sent'|'no_question'|'not_configured'|'failed', ...}. Never raises."""
+    """Return a notice status without failing preparation or retrying uncertain delivery."""
     import solar_state
 
+    def render(task, view):
+        return _text(lang, task, view["question"], view["proposal_ref"], view["proposal_digest"])
+
+    uncertain = dict(status="uncertain", reason="Check the chat and decide with the native form. Do not resend.")
     try:
-        with solar_state.session() as store:
-            view = store.continuation_view(task_id)
-            task = store.task_get(task_id)
-            if view is None or task is None or not view.get("question"):
-                return dict(status="no_question")
-            if view["state"] != "waiting":
-                return dict(status="no_question")
-            already = store.conn.execute(
-                "SELECT 1 FROM continuation_messages WHERE continuation_id = ? AND direction = 'out' "
-                "AND kind = 'question'", (view["continuation_id"],)).fetchone()
-            if already:
-                return dict(status="already_sent")
-            text = _text(lang, task, view["question"], view["proposal_ref"], view["proposal_digest"])
         try:
             env, chat_id = operations._telegram_preflight({})
         except RuntimeError as exc:
@@ -62,19 +53,35 @@ def send_question(task_id: str, *, lang: str = "en") -> dict:
         env["TELEGRAM_PARSE_MODE"] = "none"
         env["SOLAR_TELEGRAM_PRINT_MESSAGE_ID"] = "1"
         script = _SKILLS / "solar-telegram" / "scripts" / "send_telegram.sh"
-        proc = subprocess.run(["bash", str(script), text], capture_output=True, text=True, timeout=60,
-                              cwd=str(operations.mcp_context.workspace()), env=env)
-        if proc.returncode != 0:
-            return dict(status="failed", reason=(proc.stderr or proc.stdout or "send failed").strip()[:200])
-        message_ref = None
-        for line in proc.stdout.splitlines():
-            if line.startswith("MESSAGE_ID:"):
-                message_ref = line.split(":", 1)[1].strip()
-        operations._audit_send(chat_id, text, "continuation", None, None)
+        cwd = str(operations.mcp_context.workspace())
         with solar_state.session() as store:
-            store.continuation_record_question(task_id, channel="telegram", conversation=chat_id,
-                                               message_ref=message_ref, text=text)
-        _log(chat_id, text)
+            reservation = store.continuation_reserve_question(task_id, chat_id, render)
+        if reservation["status"] != "reserved":
+            return reservation
+        attempt, text = reservation["attempt"], reservation["text"]
+        try:
+            proc = subprocess.run(["bash", str(script), text], capture_output=True, text=True, timeout=60,
+                                  cwd=cwd, env=env)
+        except FileNotFoundError:
+            with solar_state.session() as store:
+                store.continuation_finish_question(attempt, sent=False)
+            return dict(status="failed", reason="Sender could not start.")
+        except Exception:
+            return uncertain
+        if proc.returncode != 0:
+            return uncertain
+        message_ref = next((line[11:].strip() for line in proc.stdout.splitlines()
+                            if line.startswith("MESSAGE_ID:") and line[11:].strip().isdigit()), None)
+        try:
+            with solar_state.session() as store:
+                store.continuation_finish_question(attempt, sent=True, message_ref=message_ref)
+        except Exception:
+            return uncertain
+        try:
+            operations._audit_send(chat_id, text, "continuation", None, None)
+            _log(chat_id, text)
+        except Exception:
+            pass  # The committed delivery remains authoritative.
         if message_ref is None:
             return dict(status="sent_unlinked", chat_id=chat_id,
                         reason="sent, but its Telegram message id was not read: a reply cannot be matched; "

@@ -40,6 +40,8 @@ TEXTS = {
         done="\"{title}\" already has a decision. Nothing changed.",
         expired="The time to decide \"{title}\" has passed. Nothing was decided.",
         failed="Your answer could not be recorded ({code}). Nothing was decided.",
+        toolong="That answer is longer than {max} characters, so nothing was recorded. Shorten it and reply again.",
+        limit="\"{title}\" already holds {max} comments. Decide it (reply yes or no) or use the terminal.",
     ),
     "es": dict(
         decided_yes="Registrado: aprobado. {title}\nLa tarea ya se puede encolar por el flujo normal; esta respuesta no ejecuta nada.",
@@ -53,6 +55,8 @@ TEXTS = {
         done="\"{title}\" ya tiene una decisión. No cambió nada.",
         expired="Pasó el plazo para decidir \"{title}\". No se decidió nada.",
         failed="No se pudo registrar tu respuesta ({code}). No se decidió nada.",
+        toolong="Esa respuesta supera {max} caracteres, así que no se registró nada. Acórtala y responde de nuevo.",
+        limit="\"{title}\" ya tiene {max} comentarios. Decídela (responde sí o no) o usa la terminal.",
     ),
 }
 
@@ -128,6 +132,11 @@ def handle(store, *, channel: str, conversation: str, message_ref: Optional[str]
                     receipt=receipt, reply_text=copy["decided_yes" if kind == "yes" else "decided_no"].format(title=title))
     except solar_state.ContinuationError as exc:
         code = exc.code
+        if code == "continuation_comment_too_long":
+            return dict(handled=True, result="too_long", reply_text=copy["toolong"].format(max=solar_state.CONTINUATION_COMMENT_MAX))
+        if code == "continuation_comment_limit":
+            return dict(handled=True, result="limit", reply_text=copy["limit"].format(
+                title=title, max=solar_state.CONTINUATION_COMMENTS_MAX))
         if code in ("continuation_already_resolved", "continuation_receipt_conflict"):
             return dict(handled=True, result="already_resolved", reply_text=copy["done"].format(title=title))
         if code in ("continuation_proposal_mismatch", "continuation_fingerprint_mismatch",

@@ -106,7 +106,7 @@ def test_a_failing_sender_never_fails_the_preparation(env, stubbed_send, monkeyp
 
     monkeypatch.setattr(operations.subprocess, "run", broken)
     result = prepare(question="Ship it?")
-    assert result["created"] and result["notice"]["status"] == "failed"
+    assert result["created"] and result["notice"]["status"] == "uncertain"
     assert log_lines() == []
 
 
@@ -185,3 +185,113 @@ def test_a_decision_already_recorded_is_not_overwritten_from_the_terminal(env, m
     assert "already" in capsys.readouterr().err
     with solar_state.session() as store:
         assert store.continuation_view(made["task_id"])["state"] == "rejected"
+
+
+def test_a_notice_is_not_sent_for_a_wait_whose_task_no_longer_matches(env, sender):
+    made = prepare()                                   # no question yet: nothing sent
+    with solar_state.session() as store:
+        store.conn.execute("UPDATE continuations SET question = 'Ship it?' WHERE task_id = ?", (made["task_id"],))
+        with solar_state._transaction(store.conn) as conn:
+            conn.execute("UPDATE tasks SET body = body || 'changed' WHERE id = ?", (made["task_id"],))
+    import continuation_notice
+    result = continuation_notice.send_question(made["task_id"])
+    assert result["status"] == "not_waiting" and sender == []
+
+
+def test_the_gate_text_names_the_terminal_and_the_chat(env):
+    import mcp_gate
+    from test_telegram_send_gate import registry
+    verdict = mcp_gate.preflight("continuation.resolve", {}, registry())
+    assert "solar approve continuation.resolve" in verdict.reason
+
+
+def test_concurrent_attempt_cannot_send_while_the_winner_is_on_the_network(env, sender, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+    import continuation_notice
+
+    started, release = Event(), Event()
+    fake = subprocess.run
+
+    def slow(cmd, **kwargs):
+        if any("send_telegram.sh" in str(part) for part in cmd):
+            started.set()
+            assert release.wait(5)
+        return fake(cmd, **kwargs)
+
+    monkeypatch.setattr(subprocess, "run", slow)
+    with ThreadPoolExecutor(1) as pool:
+        future = pool.submit(prepare, question="Ship?")
+        try:
+            assert started.wait(5)
+            with solar_state.session() as store:
+                task_id = store.continuation_pending()[0]["task_id"]
+            assert continuation_notice.send_question(task_id)["status"] == "uncertain"
+        finally:
+            release.set()
+        assert future.result()["notice"]["status"] == "sent"
+    assert len(sender) == 1
+
+
+@pytest.mark.parametrize("failure", ["timeout", "record", "launch"])
+def test_restart_after_failed_attempt(env, sender, monkeypatch, failure):
+    fake = subprocess.run
+
+    def interrupted(cmd, **kwargs):
+        if any("send_telegram.sh" in str(part) for part in cmd):
+            if failure == "launch":
+                raise FileNotFoundError()
+            fake(cmd, **kwargs)
+            raise subprocess.TimeoutExpired(cmd, 60)
+        return fake(cmd, **kwargs)
+
+    def disk_error(*args, **kwargs):
+        raise OSError("disk full")
+
+    with monkeypatch.context() as patch:
+        if failure == "record":
+            patch.setattr(solar_state.Session, "continuation_finish_question", disk_error)
+        else:
+            patch.setattr(subprocess, "run", interrupted)
+        first = prepare(question="Ship?")
+    again = prepare(question="Ship?")
+    assert first["task_id"] == again["task_id"] and not again["created"]
+    assert len(sender) == 1
+    assert first["notice"]["status"] == ("failed" if failure == "launch" else "uncertain")
+    assert again["notice"]["status"] == ("sent" if failure == "launch" else "uncertain")
+    with solar_state.session() as store:
+        assert len(store.continuation_pending()) == 1
+        assert bool(store.continuation_open_questions("telegram", "4242")) == (failure == "launch")
+
+
+@pytest.mark.parametrize("action", ["archive", "approve_archive", "queued_archive", "queued_cancel"])
+def test_retired_before_claim_across_all_views(env, sender, action):
+    import continuation_notice
+    from test_continuation_operations import native, resolve_args, view, run, search, stored
+
+    task_id = prepare()["task_id"]
+    with solar_state.session() as store:
+        store.conn.execute("UPDATE continuations SET question = 'Ship?' WHERE task_id = ?", (task_id,))
+    if action != "archive":
+        native(resolve_args(task_id))
+    if action.startswith("queued"):
+        run("task.approve", dict(task_id=task_id, expected_row_version=stored(task_id)["row_version"]))
+    with solar_state.session() as store:
+        if action == "queued_cancel":
+            store.task_cancel(task_id)
+        else:
+            store.task_archive(task_id, expected_row_version=store.task_get(task_id)["row_version"], reason="done")
+        assert not store.continuation_pending()
+    for surface in ("detail", "status", "continuation"):
+        wait = search(scope="tasks", task_id=task_id, view=surface)["continuation"]
+        assert wait["condition"] == "retired" and wait["reason"] == "continuation_retired"
+        assert not wait["ready"] and wait["next_owner"] == "planet"
+    if action != "archive":
+        assert view(task_id, decision_key="decision-1")["receipt"]["receipt"]["outcome"] == "approve"
+    assert continuation_notice.send_question(task_id)["status"] == "not_waiting" and not sender
+
+
+def test_expired_notice_is_not_sent(env, sender, monkeypatch):
+    monkeypatch.setattr(solar_state, "_continuation_expired", lambda row: True)
+    assert prepare(question="Ship?")["notice"]["status"] == "not_waiting"
+    assert not sender

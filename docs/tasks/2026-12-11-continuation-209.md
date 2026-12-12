@@ -62,6 +62,13 @@ git diff --check
 - Earlier independent reviews found transition/import/setter/presentation and migration-fixture defects. Corrections were applied and tested. The last consistent-presentation snapshot fix still requires independent PR review; prior approvals do not attest it.
 - No installation or real runtime migration has occurred. CI and reviews must validate the published PR SHA before integration.
 
+### Review fixes over 69c6f84 (2026-12-12)
+
+- Schema v12 adds delivery state to v11 messages. Reserve the exact question before network I/O, block automatic resend after ambiguous delivery, and report pre-claim retirement across all three read surfaces. Preserve receipts and occurrence keys. Comments are kept whole or refused.
+- Focused run: 258 passed including migration from v10 and v11. An initial sandbox run had three executor failures, all passing on rerun with process visibility. A separate disposable five-process contention check produced one reservation and four uncertain results. Reopening after abrupt exit still blocked resend.
+- Full pytest run (six workers): 3850 passed, 7 skipped, 74 subtests passed, 4 timeouts in solar-client/test_discovery_profile.py. Serial rerun of that file: 14 passed. No timeout or supervisor test changes.
+- State, MCP and async-task packaging, disposable client sync with simulated services and process table, and whitespace checks passed. No live migration or installation. Published checks on 69c6f84 do not validate this local diff.
+
 ## Limitations
 
-Admission is use-once, not exactly-once business effects. Recovery requires inspecting prior effects, retiring old work and a new authored step_id. Native elicitation is mandatory. Downgrading code is not data rollback. Later SHA installation needs separate authorization and disposable backup/migration/restart validation first.
+Admission is use-once, not exactly-once business effects. Recovery requires inspecting prior effects, retiring old work and a new authored step_id. Native elicitation is mandatory for MCP resolution. Human chat and terminal decisions remain separate paths. Downgrading code is not data rollback. Later SHA installation needs separate authorization and disposable backup/migration/restart validation first.
