@@ -12,7 +12,7 @@ def run_send(tmp_path, parse_mode):
     bin_dir = tmp_path / 'bin'
     bin_dir.mkdir()
     curl = bin_dir / 'curl'
-    curl.write_text('#!/bin/bash\nprintf "%s\\n" "$@" > "$CURL_ARGS"\necho \'{"ok":true}\'\n')
+    curl.write_text('#!/bin/bash\nprintf "%s\\n" "$@" > "$CURL_ARGS"\necho \'{"ok":true}\'\necho 200\n')
     curl.chmod(0o755)
     args_file = tmp_path / 'curl_args'
     env = {**os.environ, 'PATH': f'{bin_dir}:{os.environ["PATH"]}', 'CURL_ARGS': str(args_file),
@@ -39,24 +39,43 @@ def test_other_modes_keep_parse_mode(tmp_path, mode, expected):
     assert f'parse_mode={expected}' in args
 
 
-@pytest.mark.parametrize('response,curl_status,expected,ref', [
-    ('{"ok": true, "result":{"message_id":77, "nested":{"message_id":88}}}', 0, 0, '77'),
-    ('{"ok":true,"result":{"message_id":false}}', 0, 0, None),
-    ('{"ok":true,"result":{"message_id":0}}', 0, 0, None),
-    ('{"ok":false,"error_code":401}', 0, 80, None),
-    ('{"ok":false,"error_code":500}', 0, 1, None),
-    ('broken', 0, 1, None),
-    ('', 28, 1, None),
-    ('', 80, 1, None),
+@pytest.mark.parametrize('response,http,curl_status,linked,expected,ref', [
+    ('{"ok": true, "result":{"message_id":77, "nested":{"message_id":88}}}', 200, 0, True, 0, '77'),
+    ('{"ok":true,"result":{"message_id":false}}', 200, 0, True, 0, None),
+    ('{"ok":true,"result":{"message_id":0}}', 200, 0, True, 0, None),
+    ('{"ok":true,"result":{}}', 200, 0, True, 0, None),
+    ('{"ok":false,"error_code":401}', 401, 0, True, 80, None),
+    ('{"ok":false,"error_code":429}', 429, 0, True, 80, None),
+    ('{"ok":false,"error_code":429}', 429, 0, False, 1, None),
+    ('{"ok":false,"error_code":500}', 500, 0, True, 1, None),
+    ('{"ok":false,"error_code":429}', 503, 0, True, 1, None),
+    ('broken', 200, 0, True, 1, None),
+    ('', 0, 28, True, 1, None),
+    ('', 0, 80, True, 1, None),
 ])
-def test_delivery_evidence(tmp_path, response, curl_status, expected, ref):
+def test_delivery_evidence(tmp_path, response, http, curl_status, linked, expected, ref):
     curl = tmp_path / 'curl'
-    curl.write_text('#!/bin/bash\necho "$RESPONSE"\nexit "$CURL_STATUS"\n')
+    curl.write_text('#!/bin/bash\n[[ "$3" == --write-out ]] || exit 2\necho "$RESPONSE"\necho "$HTTP"\nexit "$CURL_STATUS"\n')
     curl.chmod(0o755)
-    env = dict(PATH=f'{tmp_path}:{os.environ["PATH"]}', RESPONSE=response, CURL_STATUS=str(curl_status),
-               TELEGRAM_BOT_TOKEN='fake', TELEGRAM_CHAT_ID='456', SOLAR_TELEGRAM_PRINT_MESSAGE_ID='1')
+    env = dict(PATH=f'{tmp_path}:{os.environ["PATH"]}', RESPONSE=response, HTTP=str(http),
+               CURL_STATUS=str(curl_status), TELEGRAM_BOT_TOKEN='fake', TELEGRAM_CHAT_ID='456')
+    if linked:
+        env['SOLAR_TELEGRAM_PRINT_MESSAGE_ID'] = '1'
     result = subprocess.run(['bash', str(SEND), 'Question'], cwd=tmp_path, env=env,
                             text=True, capture_output=True, timeout=10)
     assert result.returncode == expected
+    assert ('OK: message sent' in result.stdout) == (expected == 0)
     ids = [line for line in result.stdout.splitlines() if line.startswith("MESSAGE_ID:")]
     assert ids == ([f"MESSAGE_ID: {ref}"] if ref else [])
+
+
+def test_missing_python_never_starts_curl(tmp_path):
+    curl = tmp_path / 'curl'
+    curl.write_text('#!/bin/bash\n: > invoked\n')
+    curl.chmod(0o755)
+    env = dict(PATH=str(tmp_path), TELEGRAM_BOT_TOKEN='fake', TELEGRAM_CHAT_ID='456',
+               SOLAR_TELEGRAM_PRINT_MESSAGE_ID='1')
+    result = subprocess.run(['/bin/bash', str(SEND), 'Question'], cwd=tmp_path, env=env,
+                            text=True, capture_output=True, timeout=10)
+    assert result.returncode == 80 and 'Missing dependency: python3' in result.stdout
+    assert not (tmp_path / 'invoked').exists()

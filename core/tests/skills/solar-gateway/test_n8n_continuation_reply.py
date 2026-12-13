@@ -139,3 +139,45 @@ def test_failed_reply_never_becomes_a_router_request(bridge, monkeypatch, failur
     with solar_state.session() as store:
         assert store.task_status(made["task_id"]) == "draft"
         assert store.continuation_view(made["task_id"])["state"] == ("approved" if failure == "log" else "waiting")
+
+
+@pytest.mark.parametrize("waiting,text,protected", [
+    (False, "Show my calendar", False),
+    (False, "yes, proceed", True),
+    (True, "Check the numbers first", True),
+])
+def test_inbox_failure_only_protects_possible_answers(bridge, monkeypatch, waiting, text, protected):
+    mod, base, routed, solar_state, workspace = bridge
+    if waiting:
+        _ask(solar_state, workspace)
+    import continuation_inbox
+    calls = []
+    lookup = solar_state.Session.continuation_open_questions
+
+    def counted(self, *args):
+        calls.append(args)
+        return lookup(self, *args)
+
+    def fail(*args, **kwargs):
+        raise OSError("inbox unavailable")
+
+    monkeypatch.setattr(solar_state.Session, "continuation_open_questions", counted)
+    monkeypatch.setattr(continuation_inbox, "handle", fail)
+    code, body = post(base, text=text, message_id="982")
+    assert code == 200 and calls == [("telegram", "456")]
+    assert len(routed) == (0 if protected else 1)
+    assert body["decision"]["kind"] == ("continuation_unconfirmed" if protected else "direct_reply")
+
+
+@pytest.mark.parametrize("lang,prefix", [("en", "Could not confirm"), ("es", "No he podido confirmar")])
+def test_unconfirmed_reply_uses_workspace_language_without_state(bridge, monkeypatch, lang, prefix):
+    mod, base, routed, solar_state, workspace = bridge
+    import continuation_inbox
+
+    def unavailable(*args, **kwargs):
+        raise OSError("state unavailable")
+
+    monkeypatch.setattr(continuation_inbox, "settings_language", lambda path: lang)
+    monkeypatch.setattr(solar_state, "session", unavailable)
+    result = mod.answer_continuation("456", "983", "900", "comment")
+    assert result["result"] == "unconfirmed" and result["reply_text"].startswith(prefix)

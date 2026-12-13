@@ -319,3 +319,27 @@ def test_definite_rejection_allows_a_later_attempt(env, sender, monkeypatch):
     again = prepare(question="Ship?")
     assert first["task_id"] == again["task_id"] and again["notice"]["status"] == "sent"
     assert len(sender) == 1
+
+
+def test_unpersisted_rejection_never_promises_a_retry(env, sender, monkeypatch):
+    fake = subprocess.run
+
+    def reject(cmd, **kwargs):
+        if any("send_telegram.sh" in str(part) for part in cmd):
+            return subprocess.CompletedProcess(cmd, 80, "", "rejected")
+        return fake(cmd, **kwargs)
+
+    def disk_error(self, attempt, *, sent):
+        assert not sent
+        raise OSError("disk full")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(subprocess, "run", reject)
+        patch.setattr(solar_state.Session, "continuation_finish_question", disk_error)
+        first = prepare(question="Ship?")
+    again = prepare(question="Ship?")
+    assert first["notice"]["status"] == again["notice"]["status"] == "uncertain"
+    assert first["task_id"] == again["task_id"] and not sender
+    with solar_state.session() as store:
+        assert store.conn.execute("SELECT delivery FROM continuation_messages").fetchone()[0] == "uncertain"
+        assert store.task_status(first["task_id"]) == "draft"

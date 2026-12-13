@@ -62,9 +62,10 @@ button is one case of that. Free text is the normal case.
    queue or run anything. The optional `decision` block returns `outcome`, `via` and the
    decision's own `comment` from the receipt, separately from standalone comments.
    Missing historical fields are null. A note cannot amend the approved scope.
-   A failed match or write reports `unconfirmed` instead of routing the possible answer
-   as a new request. Check the receipt before retrying. An unrelated message confirmed
-   by the inbox still goes to the router.
+   If lookup or recording fails, a direct reply, a leading yes/no or a message in
+   a chat with a known open question gets a localized `unconfirmed` response. Check
+   the receipt before trying again. An ordinary message with no known question
+   still goes to the router when the inbox fails.
 5. **Three ways to decide, one result.** Each writes the same decision and receipt and
    records how it arrived in `via`: `native_form` (MCP form), `gateway_telegram` (step 3) and
    `operator_cli` (`solar approve continuation.resolve`, which needs a real terminal and your
@@ -91,7 +92,8 @@ require an open wait and a matching binding.
 - `sent` with a message id links replies. Repeated preparation reports `already_sent`.
   Success without an id reports `sent_unlinked` and also blocks resending.
 - A confirmed launch failure, local sender preflight failure or explicit Telegram rejection
-  (API error 400, 401, 403, 404 or 429) records `failed`. A later preparation may try again.
+  (matching HTTP and API codes 400, 401, 403, 404 or 429) permits another attempt
+  only after `failed` is committed. A failed write reports `uncertain`.
   For linked notices the script reserves exit 80 for definite non-delivery and only reads `result.message_id`
   from a successful JSON response.
 - `uncertain` covers an in-flight attempt, interruption, timeout, unclassified sender failure or lost

@@ -45,6 +45,7 @@ def send_question(task_id: str, *, lang: str = "en") -> dict:
         return _text(lang, task, view["question"], view["proposal_ref"], view["proposal_digest"])
 
     uncertain = dict(status="uncertain", reason="Check the chat and decide with the native form. Do not resend.")
+    reserving = False
     try:
         try:
             env, chat_id = operations._telegram_preflight({})
@@ -54,6 +55,7 @@ def send_question(task_id: str, *, lang: str = "en") -> dict:
         env["SOLAR_TELEGRAM_PRINT_MESSAGE_ID"] = "1"
         script = _SKILLS / "solar-telegram" / "scripts" / "send_telegram.sh"
         cwd = str(operations.mcp_context.workspace())
+        reserving = True
         with solar_state.session() as store:
             reservation = store.continuation_reserve_question(task_id, chat_id, render)
         if reservation["status"] != "reserved":
@@ -91,6 +93,9 @@ def send_question(task_id: str, *, lang: str = "en") -> dict:
                                "decide with the native form or `solar approve continuation.resolve`")
         return dict(status="sent", chat_id=chat_id, message_ref=message_ref)
     except Exception as exc:  # noqa: BLE001 - a notice must never fail the preparation that asked for it
+        # A failed write or session close may leave a durable reservation. Never promise a retry.
+        if reserving:
+            return uncertain
         return dict(status="failed", reason=f"{type(exc).__name__}: {exc}"[:200])
 
 

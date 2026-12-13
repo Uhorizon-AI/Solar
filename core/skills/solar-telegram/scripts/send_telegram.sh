@@ -118,14 +118,18 @@ if [[ "$(printf '%s' "$parse_mode" | tr '[:upper:]' '[:lower:]')" != "none" ]]; 
   curl_args+=(--data-urlencode "parse_mode=${parse_mode}")
 fi
 # Keep the error body for explicit API rejections. Never retry a POST or echo its payload.
-resp="$(curl -q -sS -X POST "$api_url" "${curl_args[@]}")" || exit 1
+resp="$(curl -q -sS --write-out '\n%{http_code}' -X POST "$api_url" "${curl_args[@]}")" || exit 1
 result="$(printf '%s' "$resp" | python3 -c '
 import json, sys
 
-data = json.load(sys.stdin)
-if data.get("ok") is False and data.get("error_code") in (400, 401, 403, 404, 429):
+body, _, status = sys.stdin.read().rpartition("\n")
+data = json.loads(body)
+# A proxy failure or contradictory response cannot prove non-delivery.
+if status not in ("200", "400", "401", "403", "404", "429"):
+    sys.exit(1)
+if status != "200" and data.get("ok") is False and data.get("error_code") == int(status):
     print("rejected")
-elif data.get("ok") is True:
+elif status == "200" and data.get("ok") is True:
     message = data.get("result")
     ref = message.get("message_id") if isinstance(message, dict) else None
     print(ref if type(ref) is int and ref > 0 else "unlinked")

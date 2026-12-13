@@ -77,6 +77,12 @@ git diff --check
 - Final six-worker run: 3865 passed, 7 skipped, 74 subtests passed and 3 timeouts in solar-client/test_discovery_profile.py. All 14 tests in that file passed in isolation (15.59 s). No timeout thresholds were changed.
 - Packaging for state, Telegram, gateway and MCP, disposable client sync, shell syntax and whitespace checks passed. No live Telegram or provider calls.
 
+### Follow-up on f74caf2 (2026-12-13)
+
+- Both [suites](https://github.com/Uhorizon-AI/Solar/actions/runs/49043611916) and [install checks](https://github.com/Uhorizon-AI/Solar/actions/runs/49043611919) passed on f74caf2. The maintainer reported approvals from Claude (94%), uh-product-tech (97%) and Codex (100%) on that revision. Cursor last reviewed 69c6f84.
+- Subsequent local changes share the open-question lookup, localize unconfirmed replies and preserve ordinary routing after unrelated inbox errors. A failed rejection write or conflicting HTTP and API status leaves delivery uncertain.
+- 307 focused tests passed. Six workers: 3876 passed, 7 skipped, 74 subtests passed and 3 timeouts in solar-client/test_discovery_profile.py. All 14 tests in that file passed separately in 15.16 s. Four skill packages, isolated sync, shell syntax and whitespace checks passed. Live Telegram validation remains pending.
+
 ## Limitations
 
 Admission is use-once, not exactly-once business effects. Recovery requires inspecting prior effects, retiring old work and a new authored step_id. Native elicitation is mandatory for MCP resolution. Human chat and terminal decisions remain separate paths. Downgrading code is not data rollback. Later SHA installation needs separate authorization and disposable backup/migration/restart validation first.

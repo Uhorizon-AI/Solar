@@ -258,25 +258,24 @@ def answer_continuation(chat_id: str, message_id: str, reply_to: str, text: str)
         scripts = str(root / sub / "scripts")
         if scripts not in sys.path:
             sys.path.insert(0, scripts)
-    possible_reply = bool(reply_to)
-    try:
-        import continuation_inbox
-        import solar_state
+    import continuation_inbox
+    import solar_state
 
-        possible_reply = possible_reply or continuation_inbox.classify(text)[0] != "comment"
+    lang = continuation_inbox.settings_language(Path(os.environ.get("SOLAR_WORKSPACE") or Path.cwd()))
+    possible_reply = bool(reply_to) or continuation_inbox.classify(text)[0] != "comment"
+    try:
         with solar_state.session() as store:
-            # From here a failed handler may already have matched or committed the message.
-            possible_reply = True
+            # Share the lookup with the inbox. Opening a session alone says nothing about this chat.
+            open_waits = store.continuation_open_questions("telegram", chat_id)
+            possible_reply = possible_reply or bool(open_waits)
             outcome = continuation_inbox.handle(
                 store, channel="telegram", conversation=chat_id, message_ref=message_id or None,
-                reply_to_ref=reply_to or None, text=text,
-                lang=continuation_inbox.settings_language(Path(os.environ.get("SOLAR_WORKSPACE") or Path.cwd())))
+                reply_to_ref=reply_to or None, text=text, lang=lang, open_waits=open_waits)
     except Exception as exc:  # noqa: BLE001
         print(f"[http-bridge] continuation reply failed: {type(exc).__name__}", flush=True)
         if not possible_reply:
             return None
-        return dict(handled=True, result="unconfirmed",
-                    reply_text="Could not confirm your answer. Check the decision before trying again.")
+        return dict(handled=True, result="unconfirmed", reply_text=continuation_inbox.TEXTS[lang]["unconfirmed"])
     if not outcome.get("handled"):
         return None
     try:

@@ -39,6 +39,7 @@ TEXTS = {
         stale="That answer is not about the current proposal of \"{title}\" (it changed after the question was sent). Nothing was decided.",
         done="\"{title}\" already has a decision. Nothing changed.",
         expired="The time to decide \"{title}\" has passed. Nothing was decided.",
+        unconfirmed="Could not confirm your answer. Check the decision before trying again.",
         failed="Your answer could not be recorded ({code}). Nothing was decided.",
         toolong="That answer is longer than {max} characters, so nothing was recorded. Shorten it and reply again.",
         limit="\"{title}\" already holds {max} comments. Decide it (reply yes or no) or use the terminal.",
@@ -54,6 +55,7 @@ TEXTS = {
         stale="Esa respuesta no es sobre la propuesta actual de \"{title}\" (cambió después de enviar la pregunta). No se decidió nada.",
         done="\"{title}\" ya tiene una decisión. No cambió nada.",
         expired="Pasó el plazo para decidir \"{title}\". No se decidió nada.",
+        unconfirmed="No he podido confirmar tu respuesta. Comprueba el estado de la decisión antes de volver a intentarlo.",
         failed="No se pudo registrar tu respuesta ({code}). No se decidió nada.",
         toolong="Esa respuesta supera {max} caracteres, así que no se registró nada. Acórtala y responde de nuevo.",
         limit="\"{title}\" ya tiene {max} comentarios. Decídela (responde sí o no) o usa la terminal.",
@@ -82,12 +84,13 @@ def classify(text: str) -> tuple[str, str]:
 
 
 def handle(store, *, channel: str, conversation: str, message_ref: Optional[str], reply_to_ref: Optional[str],
-           text: str, lang: str = "en", via: Optional[str] = None) -> dict:
+           text: str, lang: str = "en", via: Optional[str] = None, open_waits: Optional[list[dict]] = None) -> dict:
     """{'handled': False} when nothing is waiting for this message (the router takes it as before);
     otherwise {'handled': True, 'reply_text': ..., 'result': ...}."""
     copy = TEXTS.get(lang, TEXTS["en"])
     via = via or f"gateway_{channel}"
-    open_waits = store.continuation_open_questions(channel, conversation)
+    if open_waits is None:
+        open_waits = store.continuation_open_questions(channel, conversation)
     if message_ref and store.continuation_message_seen(channel, conversation, str(message_ref)):
         return dict(handled=True, result="duplicate", reply_text=copy["seen"])     # a redelivery: nothing again
     if reply_to_ref:
