@@ -3100,22 +3100,22 @@ def _continuation_ids(conn, row, *, created: bool) -> dict:
                 state=row["state"], revision=row["revision"])
 
 
-def _continuation_message_row(conn, row, direction: str, kind: str, message: dict, *,
+def _continuation_message_row(conn, row, kind: str, message: dict, *,
                               revision=None, digest=None, fingerprint=None) -> bool:
-    """One exchanged message of a wait. A native message id seen twice is stored once (True when new)."""
+    """One inbound message of a wait. A native message id seen twice is stored once (True when new)."""
     text = str(message.get("text") or "").strip()
     if not text:
         raise ContinuationError("continuation_invalid", "a recorded message has text")
-    if direction == "in" and len(text) > CONTINUATION_COMMENT_MAX:
+    if len(text) > CONTINUATION_COMMENT_MAX:
         raise ContinuationError("continuation_comment_too_long",
                                 f"an answer is at most {CONTINUATION_COMMENT_MAX} characters; nothing was recorded")
     placed = conn.execute(
         "INSERT OR IGNORE INTO continuation_messages (continuation_id, direction, kind, channel, conversation, "
-        "message_ref, proposal_digest, task_fingerprint, revision, text, recorded_at, delivery) "
-        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-        (row["id"], direction, kind, str(message["channel"]), str(message["conversation"]),
+        "message_ref, proposal_digest, task_fingerprint, revision, text, recorded_at) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        (row["id"], "in", kind, str(message["channel"]), str(message["conversation"]),
          str(message["message_ref"]) if message.get("message_ref") else None, digest, fingerprint, revision,
-         text[:4000], _now(), "sent" if direction == "out" else None))
+         text, _now()))
     return placed.rowcount == 1
 
 
@@ -3342,7 +3342,7 @@ class _ContinuationMixin:
                 raise ContinuationError("continuation_already_resolved")
             _fault("after_resolution")
             if message:
-                _continuation_message_row(conn, row, "in", "decision", message,
+                _continuation_message_row(conn, row, "decision", message,
                                           revision=arguments["expected_revision"],
                                           digest=arguments["proposal_digest"],
                                           fingerprint=arguments["task_fingerprint"])
@@ -3352,24 +3352,6 @@ class _ContinuationMixin:
             _audit(conn, "continuation_resolved", task_id=row["task_id"], continuation_id=row["id"],
                    outcome=outcome, actor=actor, channel=channel, via=via, request_key=arguments["request_key"])
         return dict(receipt, request_key=arguments["request_key"])
-
-    def continuation_record_question(self, task_id: str, *, channel: str, conversation: str,
-                                     message_ref: Optional[str], text: str,
-                                     binding: Optional[dict] = None) -> bool:
-        """Record that the question of a wait was sent, with the proposal digest, task fingerprint and
-        revision it referred to: an answer is bound to those, not to whatever the wait is by then.
-        `binding` (revision, digest, fingerprint) is what the sent text was built from; without it the
-        current row is used."""
-        with _transaction(self.conn) as conn:
-            row = conn.execute("SELECT * FROM continuations WHERE task_id = ?", (task_id,)).fetchone()
-            if row is None:
-                raise ContinuationError("continuation_not_found", "no continuation is bound to that task")
-            bound = binding or dict(revision=row["revision"], digest=row["proposal_digest"],
-                                    fingerprint=row["task_fingerprint"])
-            return _continuation_message_row(
-                conn, row, "out", "question",
-                dict(channel=channel, conversation=conversation, message_ref=message_ref, text=text),
-                revision=bound["revision"], digest=bound["digest"], fingerprint=bound["fingerprint"])
 
     def continuation_open_questions(self, channel: str, conversation: str) -> list[dict]:
         """Waits in this conversation that were asked and have no decision yet, newest question first.
@@ -3434,7 +3416,7 @@ class _ContinuationMixin:
                 raise ContinuationError("continuation_comment_limit",
                                         f"a wait keeps at most {CONTINUATION_COMMENTS_MAX} comments; decide it")
             new = _continuation_message_row(
-                conn, row, "in", "comment",
+                conn, row, "comment",
                 dict(channel=channel, conversation=conversation, message_ref=message_ref, text=text),
                 revision=row["revision"], digest=row["proposal_digest"], fingerprint=row["task_fingerprint"])
             if new:
@@ -3504,7 +3486,7 @@ class _ContinuationMixin:
             return dict(status="reserved", attempt=attempt.lastrowid, text=text)
 
     def continuation_finish_question(self, attempt: int, *, sent: bool, message_ref=None) -> None:
-        """Only a known pre-launch failure may release the question for a later attempt."""
+        """Only definite non-delivery releases the question for a later attempt."""
         with _transaction(self.conn) as conn:
             changed = conn.execute(
                 "UPDATE continuation_messages SET delivery = ?, message_ref = ?, recorded_at = ? "
@@ -3555,6 +3537,7 @@ class _ContinuationMixin:
                     proposal_digest=row["proposal_digest"], task_fingerprint=row["task_fingerprint"],
                     claim_before=row["claim_before"], escalation_ref=row["escalation_ref"],
                     work_ref=row["work_ref"], step_id=row["step_id"], first_claim_at=row["first_claim_at"],
+                    decision={key: receipt.get(key) for key in ("outcome", "comment", "via")} if receipt else None,
                     decision_request_key=receipt["request_key"] if receipt else None,
                     question=row["question"], comments=self.continuation_comments(row["id"]),
                     attention="passive: an attention item is a planet reference; Solar does not notify, "

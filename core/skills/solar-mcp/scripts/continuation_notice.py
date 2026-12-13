@@ -62,12 +62,15 @@ def send_question(task_id: str, *, lang: str = "en") -> dict:
         try:
             proc = subprocess.run(["bash", str(script), text], capture_output=True, text=True, timeout=60,
                                   cwd=cwd, env=env)
-        except FileNotFoundError:
-            with solar_state.session() as store:
-                store.continuation_finish_question(attempt, sent=False)
-            return dict(status="failed", reason="Sender could not start.")
+        except (FileNotFoundError, PermissionError):
+            proc = None
         except Exception:
             return uncertain
+        # send_telegram.sh reserves 80 for preflight failure or explicit API rejection.
+        if proc is None or proc.returncode == 80:
+            with solar_state.session() as store:
+                store.continuation_finish_question(attempt, sent=False)
+            return dict(status="failed", reason="Sender could not start or Telegram rejected the message.")
         if proc.returncode != 0:
             return uncertain
         message_ref = next((line[11:].strip() for line in proc.stdout.splitlines()

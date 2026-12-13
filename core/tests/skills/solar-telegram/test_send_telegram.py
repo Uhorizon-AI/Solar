@@ -37,3 +37,26 @@ def test_none_sends_plain_text(tmp_path, mode):
 def test_other_modes_keep_parse_mode(tmp_path, mode, expected):
     args = run_send(tmp_path, mode)
     assert f'parse_mode={expected}' in args
+
+
+@pytest.mark.parametrize('response,curl_status,expected,ref', [
+    ('{"ok": true, "result":{"message_id":77, "nested":{"message_id":88}}}', 0, 0, '77'),
+    ('{"ok":true,"result":{"message_id":false}}', 0, 0, None),
+    ('{"ok":true,"result":{"message_id":0}}', 0, 0, None),
+    ('{"ok":false,"error_code":401}', 0, 80, None),
+    ('{"ok":false,"error_code":500}', 0, 1, None),
+    ('broken', 0, 1, None),
+    ('', 28, 1, None),
+    ('', 80, 1, None),
+])
+def test_delivery_evidence(tmp_path, response, curl_status, expected, ref):
+    curl = tmp_path / 'curl'
+    curl.write_text('#!/bin/bash\necho "$RESPONSE"\nexit "$CURL_STATUS"\n')
+    curl.chmod(0o755)
+    env = dict(PATH=f'{tmp_path}:{os.environ["PATH"]}', RESPONSE=response, CURL_STATUS=str(curl_status),
+               TELEGRAM_BOT_TOKEN='fake', TELEGRAM_CHAT_ID='456', SOLAR_TELEGRAM_PRINT_MESSAGE_ID='1')
+    result = subprocess.run(['bash', str(SEND), 'Question'], cwd=tmp_path, env=env,
+                            text=True, capture_output=True, timeout=10)
+    assert result.returncode == expected
+    ids = [line for line in result.stdout.splitlines() if line.startswith("MESSAGE_ID:")]
+    assert ids == ([f"MESSAGE_ID: {ref}"] if ref else [])

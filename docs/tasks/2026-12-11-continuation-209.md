@@ -67,7 +67,15 @@ git diff --check
 - Schema v12 adds delivery state to v11 messages. Reserve the exact question before network I/O, block automatic resend after ambiguous delivery, and report pre-claim retirement across all three read surfaces. Preserve receipts and occurrence keys. Comments are kept whole or refused.
 - Focused run: 258 passed including migration from v10 and v11. An initial sandbox run had three executor failures, all passing on rerun with process visibility. A separate disposable five-process contention check produced one reservation and four uncertain results. Reopening after abrupt exit still blocked resend.
 - Full pytest run (six workers): 3850 passed, 7 skipped, 74 subtests passed, 4 timeouts in solar-client/test_discovery_profile.py. Serial rerun of that file: 14 passed. No timeout or supervisor test changes.
-- State, MCP and async-task packaging, disposable client sync with simulated services and process table, and whitespace checks passed. No live migration or installation. Published checks on 69c6f84 do not validate this local diff.
+- State, MCP and async-task packaging, disposable client sync with simulated services and process table, and whitespace checks passed. No live migration or installation. Both [suites](https://github.com/Uhorizon-AI/Solar/actions/runs/49019503705) and both [install checks](https://github.com/Uhorizon-AI/Solar/actions/runs/49019503726) passed on f06ecfc. Release publication was skipped.
+- Review history supplied by the maintainer: Cursor approved 69c6f84, Codex requested changes on that revision. Claude (93%), uh-product-tech (94%) and Codex (100%) approved f06ecfc. Those reviews do not cover subsequent changes.
+
+### Follow-up on f06ecfc (2026-12-13)
+
+- Reserve and finish through one path. Parse Telegram JSON, preserve the legacy exit status for ordinary sends, and allow retry only on definite non-delivery. Keep unconfirmed replies out of the router. Expose the decision note and source separately from comments. Reject mixed pending and operation arguments.
+- 282 focused tests passed. The first full run exposed an exit-status regression, three client timeouts and a review batch timing failure. The exit status was fixed. The batch timing test passed on rerun and in the final suite.
+- Final six-worker run: 3865 passed, 7 skipped, 74 subtests passed and 3 timeouts in solar-client/test_discovery_profile.py. All 14 tests in that file passed in isolation (15.59 s). No timeout thresholds were changed.
+- Packaging for state, Telegram, gateway and MCP, disposable client sync, shell syntax and whitespace checks passed. No live Telegram or provider calls.
 
 ## Limitations
 

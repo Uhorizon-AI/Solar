@@ -43,8 +43,8 @@ def prepare(store, step="step-1", question="Ship the weekly report to the team?"
 
 def asked(store, step="step-1", message_ref="900", **over):
     made = prepare(store, step=step, **over)
-    store.continuation_record_question(made["task_id"], channel="telegram", conversation=CHAT,
-                                       message_ref=message_ref, text="the question as sent")
+    attempt = store.continuation_reserve_question(made["task_id"], CHAT, lambda task, view: view["question"])
+    store.continuation_finish_question(attempt["attempt"], sent=True, message_ref=message_ref)
     return made
 
 
@@ -86,17 +86,13 @@ def test_a_question_is_short_plain_text(store, bad):
 # -- what was sent -------------------------------------------------------------------------------------
 
 def test_a_sent_question_is_recorded_once_with_what_it_referred_to(store):
-    made = prepare(store)
-    assert store.continuation_record_question(made["task_id"], channel="telegram", conversation=CHAT,
-                                              message_ref="900", text="q") is True
-    assert store.continuation_record_question(made["task_id"], channel="telegram", conversation=CHAT,
-                                              message_ref="900", text="q") is False
+    made = asked(store)
+    assert store.continuation_reserve_question(made["task_id"], CHAT, None)["status"] == "already_sent"
     row = store.conn.execute("SELECT * FROM continuation_messages").fetchone()
     assert (row["direction"], row["kind"], row["message_ref"]) == ("out", "question", "900")
     assert (row["proposal_digest"], row["task_fingerprint"], row["revision"]) == (
         PROPOSAL, made["task_fingerprint"], 1)
-    with pytest.raises(ContinuationError):
-        store.continuation_record_question("nope", channel="telegram", conversation=CHAT, message_ref="1", text="q")
+    assert store.continuation_reserve_question("nope", CHAT, None)["status"] == "no_question"
 
 
 def test_only_waits_that_can_still_be_decided_are_open(store):
@@ -272,9 +268,7 @@ def test_a_late_answer_to_a_closed_question_is_told_so_and_decides_nothing(store
 
 
 def test_a_question_without_a_message_id_is_never_matched(store):
-    made = prepare(store)
-    store.continuation_record_question(made["task_id"], channel="telegram", conversation=CHAT,
-                                       message_ref=None, text="q")
+    asked(store, message_ref=None)
     assert store.continuation_open_questions("telegram", CHAT) == []
     assert reply(store, "yes") == dict(handled=False)
 
@@ -287,9 +281,13 @@ def test_a_late_answer_to_an_expired_question_says_the_time_passed(store, monkey
 
 
 def test_a_reply_to_an_older_question_of_a_still_open_wait_still_counts(store):
-    made = asked(store, message_ref="900")
-    store.continuation_record_question(made["task_id"], channel="telegram", conversation=CHAT,
-                                       message_ref="930", text="asked again")
+    asked(store, message_ref="900")
+    # Legacy databases may contain multiple deliveries from before reservations existed.
+    store.conn.execute(
+        "INSERT INTO continuation_messages (continuation_id, direction, kind, channel, conversation, "
+        "message_ref, proposal_digest, task_fingerprint, revision, text, recorded_at, delivery) "
+        "SELECT continuation_id, direction, kind, channel, conversation, '930', proposal_digest, "
+        "task_fingerprint, revision, text, recorded_at, delivery FROM continuation_messages WHERE message_ref='900'")
     out = reply(store, "yes", message_ref="931", reply_to="900")
     assert out["result"] == "approved"
 
@@ -339,10 +337,9 @@ def test_the_notice_snapshot_is_one_consistent_read(store):
 
 
 def test_an_answer_is_bound_to_what_the_notice_showed_not_to_a_restored_task(store):
-    made = prepare(store)
-    shown = dict(revision=1, digest=PROPOSAL, fingerprint="f" * 64)          # what a changed task showed
-    store.continuation_record_question(made["task_id"], channel="telegram", conversation=CHAT,
-                                       message_ref="970", text="q", binding=shown)
+    made = asked(store, message_ref="970")
+    # Simulate a historical delivery for a different version.
+    store.conn.execute("UPDATE continuation_messages SET task_fingerprint = ? WHERE message_ref='970'", ("f" * 64,))
     out = reply(store, "yes", message_ref="971", reply_to="970")
     assert out["result"] == "stale" and store.continuation_view(made["task_id"])["state"] == "waiting"
 

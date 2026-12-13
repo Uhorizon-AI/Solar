@@ -295,3 +295,27 @@ def test_expired_notice_is_not_sent(env, sender, monkeypatch):
     monkeypatch.setattr(solar_state, "_continuation_expired", lambda row: True)
     assert prepare(question="Ship?")["notice"]["status"] == "not_waiting"
     assert not sender
+
+
+def test_pending_and_operation_are_mutually_exclusive(monkeypatch, capsys):
+    monkeypatch.setattr(op, "pending", lambda: pytest.fail("must reject before listing"))
+    with pytest.raises(SystemExit) as exc:
+        op.main(["operator", "--pending", "continuation.resolve", "example-id", "approve"])
+    assert exc.value.code == 2 and "--pending cannot be combined" in capsys.readouterr().err
+
+
+def test_definite_rejection_allows_a_later_attempt(env, sender, monkeypatch):
+    fake = subprocess.run
+
+    def reject(cmd, **kwargs):
+        if any("send_telegram.sh" in str(part) for part in cmd):
+            return subprocess.CompletedProcess(cmd, 80, "", "rejected")
+        return fake(cmd, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(subprocess, "run", reject)
+        first = prepare(question="Ship?")
+    assert first["notice"]["status"] == "failed"
+    again = prepare(question="Ship?")
+    assert first["task_id"] == again["task_id"] and again["notice"]["status"] == "sent"
+    assert len(sender) == 1

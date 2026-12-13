@@ -423,6 +423,8 @@ def _proposal_arguments(options) -> dict:
 def main(argv: list[str]) -> int:
     parser = _parser()
     options = parser.parse_args(argv[1:])
+    if options.pending and options.operation:
+        parser.error("--pending cannot be combined with an operation")
     if options.pending:
         try:
             return pending()

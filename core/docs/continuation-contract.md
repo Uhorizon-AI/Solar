@@ -59,11 +59,16 @@ button is one case of that. Free text is the normal case.
    - The request key is the Telegram message id, so a retried delivery is idempotent.
 4. **Continue.** The planet reads the decision and every comment from `view=continuation`
    (comments carry their channel and time) and prepares the next step. Comments never approve,
-   queue or run anything.
+   queue or run anything. The optional `decision` block returns `outcome`, `via` and the
+   decision's own `comment` from the receipt, separately from standalone comments.
+   Missing historical fields are null. A note cannot amend the approved scope.
+   A failed match or write reports `unconfirmed` instead of routing the possible answer
+   as a new request. Check the receipt before retrying. An unrelated message confirmed
+   by the inbox still goes to the router.
 5. **Three ways to decide, one result.** Each writes the same decision and receipt and
    records how it arrived in `via`: `native_form` (MCP form), `gateway_telegram` (step 3) and
    `operator_cli` (`solar approve continuation.resolve`, which needs a real terminal and your
-   typed `yes`; `solar approve --pending` lists the waits that still have no decision). The MCP operation
+   typed `yes`; `solar approve --pending` lists undecided waits and cannot be combined with an operation). The MCP operation
    stays native-only for an agent; the gateway needs the n8n secret and an allow-listed chat (the chat, not
    an individual sender, is what it authenticates); and the terminal needs a controlling tty. A tty proves a
    terminal is attached, not that a person is typing: a process allowed to create and drive a pseudo-terminal
@@ -85,8 +90,11 @@ require an open wait and a matching binding.
 
 - `sent` with a message id links replies. Repeated preparation reports `already_sent`.
   Success without an id reports `sent_unlinked` and also blocks resending.
-- A confirmed failure to start the sender records `failed`. A later preparation may try again.
-- `uncertain` covers an in-flight attempt, interruption, timeout, nonzero sender exit or lost
+- A confirmed launch failure, local sender preflight failure or explicit Telegram rejection
+  (API error 400, 401, 403, 404 or 429) records `failed`. A later preparation may try again.
+  For linked notices the script reserves exit 80 for definite non-delivery and only reads `result.message_id`
+  from a successful JSON response.
+- `uncertain` covers an in-flight attempt, interruption, timeout, unclassified sender failure or lost
   local confirmation. It survives restart without a lease or automatic resend. Inspect the
   configured chat and the current proposal, then use the native form or human terminal to
   decide the existing wait. Do not rely on an unlinked chat reply or delete the reservation.
@@ -109,7 +117,10 @@ The occurrence key is `(workspace id, physical planet path, work_ref, step_id)`.
   proposal: {ref, digest, claim_before, escalation_ref}}`. The planet is identity, not
   content. Generated ids, timestamps, approval metadata and execution fields are excluded.
 - An identical retry returns the original ids and changes nothing, also after the task
-  completed. The same key with a different `P` is `continuation_conflict`.
+  completed. If the waiting draft no longer matches its prepared fingerprint, the retry
+  returns `continuation_fingerprint_diverged` instead of success. Error details may include
+  the original ids for diagnosis. Retire changed work and prepare a new `step_id`.
+  The same key with a different `P` is `continuation_conflict`.
 - Tables: `continuations` (`UNIQUE(task_id)`, `UNIQUE(workspace_id, planet_path, work_ref,
   step_id)`, task foreign key) and `continuation_receipts`. Schema v10 is additive and
   backed up; v11 (the question and `continuation_messages`) adds to it. Schema v12 adds delivery state and preserves prior sends, including unlinked ones. Code that speaks an older

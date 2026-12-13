@@ -21,8 +21,8 @@ def _ask(solar_state, workspace: Path, step="step-1", message_ref="900"):
             fields=dict(object='"report"', scope='"workspace"', effect='"one file"', planet='"solar"',
                         priority="normal"),
             proposal_ref="p1", proposal_digest=PROPOSAL, question="Ship it?", actor="test")
-        store.continuation_record_question(made["task_id"], channel="telegram", conversation="456",
-                                           message_ref=message_ref, text="Ship it?")
+        attempt = store.continuation_reserve_question(made["task_id"], "456", lambda task, view: view["question"])
+        store.continuation_finish_question(attempt["attempt"], sent=True, message_ref=message_ref)
     return made
 
 
@@ -65,6 +65,8 @@ def test_a_reply_decides_the_wait_answers_in_the_chat_and_never_reaches_the_rout
     assert routed == []
     with solar_state.session() as store:
         view = store.continuation_view(made["task_id"])
+        assert view["decision"] == dict(outcome="approve", comment="go ahead", via="gateway_telegram")
+        assert view["comments"] == []
         assert view["state"] == "approved"
         assert store.task_status(made["task_id"]) == "draft"          # nothing queued
         receipt = store.continuation_receipt(made["task_id"], "telegram:456:901")["receipt"]
@@ -112,3 +114,28 @@ def test_the_exchange_joins_the_conversation_the_router_reads(bridge, tmp_path):
     import conversation_log
     lines = conversation_log.conversation_file("telegram:456").read_text().splitlines()
     assert [__import__("json").loads(line)["role"] for line in lines] == ["user", "assistant"]
+
+
+@pytest.mark.parametrize("failure", ["write", "lookup", "session", "log"])
+def test_failed_reply_never_becomes_a_router_request(bridge, monkeypatch, failure):
+    mod, base, routed, solar_state, workspace = bridge
+    made = _ask(solar_state, workspace)
+    import conversation_log
+
+    def broken(*args, **kwargs):
+        raise OSError("unavailable")
+
+    with monkeypatch.context() as patch:
+        if failure == "session":
+            patch.setattr(solar_state, "session", broken)
+        elif failure == "log":
+            patch.setattr(conversation_log, "append", broken)
+        else:
+            method = "continuation_resolve" if failure == "write" else "continuation_open_questions"
+            patch.setattr(solar_state.Session, method, broken)
+        code, body = post(base, text="yes", message_id="981", reply_to_message_id="900")
+    assert code == 200 and not routed
+    assert body["decision"]["kind"] == ("continuation_approved" if failure == "log" else "continuation_unconfirmed")
+    with solar_state.session() as store:
+        assert store.task_status(made["task_id"]) == "draft"
+        assert store.continuation_view(made["task_id"])["state"] == ("approved" if failure == "log" else "waiting")

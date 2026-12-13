@@ -250,7 +250,7 @@ def answer_continuation(chat_id: str, message_id: str, reply_to: str, text: str)
     return the reply to send back. None when nothing is waiting for it (the router handles it as before).
 
     Only called after n8n's secret and the allowlisted chat were checked: that is what says who is
-    speaking. A failure here never blocks ordinary conversation."""
+    speaking. Never route a possible decision after an inconclusive lookup or write."""
     if not chat_id or not text:
         return None
     root = Path(__file__).resolve().parents[2]
@@ -258,23 +258,34 @@ def answer_continuation(chat_id: str, message_id: str, reply_to: str, text: str)
         scripts = str(root / sub / "scripts")
         if scripts not in sys.path:
             sys.path.insert(0, scripts)
+    possible_reply = bool(reply_to)
     try:
         import continuation_inbox
-        import conversation_log
         import solar_state
 
+        possible_reply = possible_reply or continuation_inbox.classify(text)[0] != "comment"
         with solar_state.session() as store:
+            # From here a failed handler may already have matched or committed the message.
+            possible_reply = True
             outcome = continuation_inbox.handle(
                 store, channel="telegram", conversation=chat_id, message_ref=message_id or None,
                 reply_to_ref=reply_to or None, text=text,
                 lang=continuation_inbox.settings_language(Path(os.environ.get("SOLAR_WORKSPACE") or Path.cwd())))
     except Exception as exc:  # noqa: BLE001
-        print(f"[http-bridge] continuation reply failed: {type(exc).__name__}: {exc}", flush=True)
-        return None
+        print(f"[http-bridge] continuation reply failed: {type(exc).__name__}", flush=True)
+        if not possible_reply:
+            return None
+        return dict(handled=True, result="unconfirmed",
+                    reply_text="Could not confirm your answer. Check the decision before trying again.")
     if not outcome.get("handled"):
         return None
-    conversation_log.append("telegram", chat_id, "user", text)
-    conversation_log.append("telegram", chat_id, "assistant", outcome["reply_text"])
+    try:
+        import conversation_log
+
+        conversation_log.append("telegram", chat_id, "user", text)
+        conversation_log.append("telegram", chat_id, "assistant", outcome["reply_text"])
+    except Exception as exc:  # A log failure cannot undo a committed receipt.
+        print(f"[http-bridge] continuation log failed: {type(exc).__name__}", flush=True)
     return outcome
 
 
