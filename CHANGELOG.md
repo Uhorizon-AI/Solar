@@ -6,6 +6,11 @@ The format is based on Keep a Changelog.
 
 ## [Unreleased]
 
+### Added
+- Continuations (#209) expose the decision outcome, source and note in `decision`. Telegram sends now require Python 3. With `SOLAR_TELEGRAM_PRINT_MESSAGE_ID=1`, exit 80 identifies definite non-delivery. Unconfirmed answers use the workspace language.
+- continuation (#209): opt-in preparation of ONE ordinary one-off draft task together with a versioned human-decision wait (`continuation.prepare`), a local native-confirmation decision with recoverable receipts (`continuation.resolve`, `solar_search` `view=continuation`), queue and claim guards, a durable use-once first-claim marker and passive read surfaces. Schema v10 is additive and backed up; code that speaks v9 refuses it. The decision never creates, approves, queues or runs a task and is not run authorization. See `core/docs/continuation-contract.md`.
+- continuation (#209), asking and answering: `continuation.prepare` takes an optional `question`; Solar sends it to the configured Telegram chat as a system notice and records what was exchanged about each wait (v11 adds questions and messages, v12 reserves delivery before sending and blocks retries on uncertain delivery) and in the router's conversation log for that chat (`telegram.send` now appends to it too). A reply from the configured chat, after n8n and the gateway checked the secret and the allowed chat, is matched to the question (reply target, or the only open one; never guessed): only a direct reply with a clear first word yes/no records the decision with the rest as its comment, anything else is stored as a comment and the wait stays open. `solar approve continuation.resolve` records a decision from a terminal and `solar approve --pending` lists undecided waits. Every receipt says how the decision arrived (`native_form`, `gateway_telegram`, `operator_cli`). No path queues or runs the task.
+
 ## [0.66.1] - 2026-12-05
 
 ### Fixed

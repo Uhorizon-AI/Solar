@@ -19,7 +19,8 @@ from mcp_context import OperationError  # noqa: E402
 import runtime_views  # noqa: E402  (solar-state/scripts is on sys.path via mcp_context)
 
 _UTC = datetime.timezone.utc
-_VIEWS = ("detail", "instructions", "config", "status", "result", "error", "history", "usage")
+_VIEWS = ("detail", "instructions", "config", "status", "result", "error", "history", "usage",
+          "continuation")
 _LEGACY_STATE = {"drafts": "draft"}
 _RUNTIME_SECTIONS = ("Execution Error", "Subtask results", "Delivery")
 _RESULT_SECTIONS = ("Result", "Resultado", "Delivery", "Subtask results")
@@ -297,13 +298,15 @@ def _execution_result(task: dict, values: dict) -> dict | None:
 
 
 def view_task(task_id: str, view: str = "detail", section: str = "",
-              lock_timeout: Optional[float] = None) -> dict:
+              lock_timeout: Optional[float] = None, decision_key: str = "") -> dict:
     import solar_state
 
     if view not in _VIEWS:
         raise ViewError("invalid_arguments", f"view must be one of {', '.join(_VIEWS)}")
     if section and view != "instructions":
         raise ViewError("invalid_arguments", "section applies only to view=instructions")
+    if decision_key and view != "continuation":
+        raise ViewError("invalid_arguments", "decision_key applies only to view=continuation")
     session = (solar_state.read_session(timeout=lock_timeout) if lock_timeout is not None
                else solar_state.read_session())
     with session as store:
@@ -311,6 +314,16 @@ def view_task(task_id: str, view: str = "detail", section: str = "",
         readiness = store.task_authorization_readiness(task["id"]) if view in ("detail", "status") else None
         if view == "usage":
             return dict(id=task["id"], row_version=task["row_version"], view=view, token_usage=store.task_token_usage(task["id"]))
+        if view == "continuation":
+            # Read-only: no grant, task state or approval is touched, whatever the receipt says.
+            wait = store.continuation_view(task["id"])
+            if wait is None:
+                raise ViewError("continuation_not_found", f"{task['id']} has no continuation")
+            result = dict(id=task["id"], row_version=task["row_version"], view=view, continuation=wait)
+            if decision_key:
+                result["receipt"] = store.continuation_receipt(task["id"], decision_key)
+            return result
+        waiting_on = store.continuation_view(task["id"]) if view in ("detail", "status") else None
         events = [dict(ts=r["ts"], from_status=r["from_status"], to_status=r["to_status"],
                        actor=r["actor"])
                   for r in store.conn.execute(
@@ -344,6 +357,8 @@ def view_task(task_id: str, view: str = "detail", section: str = "",
         if checkpoint is not None:
             # Recorded evidence, not a new verification or retry authority.
             detail["continuity_checkpoint"] = checkpoint
+        if waiting_on is not None:
+            detail["continuation"] = waiting_on
         return detail
     if view == "instructions":
         text = _without_sections(body, _RUNTIME_SECTIONS)
@@ -369,6 +384,7 @@ def view_task(task_id: str, view: str = "detail", section: str = "",
                                        and solar_state.needs_run_authorization(task["frontmatter"])),
                     waiting_since=wait.get("since"), waiting_expires_at=wait.get("expires_at"),
                     claimed_by=values.get("claimed_by"), claimed_at=values.get("claimed_at"),
+                    **({"continuation": waiting_on} if waiting_on is not None else {}),
                     cancellation_requested=cancel_requested,
                     blocked_by_task_ids=values.get("blocked_by_task_ids"),
                     subtask_ids=values.get("subtask_ids"),

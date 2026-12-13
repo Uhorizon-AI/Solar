@@ -1118,7 +1118,18 @@ class Supervisor:
     def _adopt_token(self, task_id: str) -> Optional[str]:
         with self._session() as store:
             taken = store.task_adopt(task_id, self.worker)
+            self._fail_if_continuation_broken(store, task_id, taken)
         return taken["token"] if taken.get("adopted") else None
+
+    def _fail_if_continuation_broken(self, store, task_id: str, taken: dict) -> None:
+        """Adoption refused because the task's continuation binding broke after admission: nothing may
+        run it again, so it goes to error instead of holding its reservation."""
+        if str(taken.get("reason", "")).startswith("continuation_"):
+            failed = store.continuation_fail_broken(task_id)
+            if failed:
+                code, run = failed
+                log(f"{task_id}: continuation binding broken after admission ({code}); failed, not retried")
+                self._notify_failure(task_id, run)
 
     def _take_over(self, task_id: str) -> None:
         """A manual activation: the reservation exists and no executor was attached. Take it over
@@ -1126,6 +1137,7 @@ class Supervisor:
         with self._session() as store:
             taken = store.task_adopt(task_id, self.worker)
             if not taken.get("adopted"):
+                self._fail_if_continuation_broken(store, task_id, taken)
                 return
             access = self._access_of(store, task_id)
         log(f"taking over the manual activation of {task_id}")

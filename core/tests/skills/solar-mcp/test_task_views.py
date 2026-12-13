@@ -157,7 +157,7 @@ def test_tool_description_names_the_task_views():
         assert view in description
     assert "row_version" in description and "grants no authority" in description
     assert set(tool["inputSchema"]["properties"]) == {
-        "scope", "query", "limit", "preferred_namespace", "state", "task_id", "view", "section", "uri"}
+        "scope", "query", "limit", "preferred_namespace", "state", "task_id", "view", "section", "decision_key", "uri"}
 
 
 def test_usage_matches_console_with_zero_missing_and_partial_failure_without_writes(solar_env):

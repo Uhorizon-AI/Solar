@@ -32,6 +32,20 @@ Do not re-add it to the sync. If a client still shows it, its copy under
 `.cursor/skills/` (or the symlink under `.claude/`, `.codex/`, `.gemini/`) is
 stale: `solar client sync` removes it.
 
+## Sender requirements and exit codes
+
+All callers of `scripts/send_telegram.sh` need Bash, curl and Python 3 (standard library).
+The sender checks the HTTP status and parses the Telegram JSON response. A confirmed
+success exits 0. Ordinary failures exit 1.
+
+With `SOLAR_TELEGRAM_PRINT_MESSAGE_ID=1`, success also prints `MESSAGE_ID: <id>` when
+`result.message_id` is a positive integer. Success without that line is unlinked and
+must not be retried. In this mode only, exit 80 means preflight failed before sending
+or Telegram explicitly rejected the request (matching HTTP and API codes 400, 401,
+403, 404 or 429). Any other failure, including a timeout, invalid JSON, conflicting
+status or HTTP 5xx, cannot authorize a resend. A continuation must also persist
+the rejection before reporting that a new attempt is possible.
+
 ## Scope
 
 - Keep transport logic reusable in `core/`.

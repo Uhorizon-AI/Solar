@@ -1,6 +1,13 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+# Only callers requesting a linked delivery distinguish safe retry from other failures.
+not_sent=1
+if [[ "${SOLAR_TELEGRAM_PRINT_MESSAGE_ID:-}" == "1" ]]; then
+  not_sent=80
+fi
+readonly not_sent
+
 ROOT_ENV_FILE=".env"
 parse_mode_default="Markdown"
 disable_preview_default="true"
@@ -65,18 +72,24 @@ if [[ -z "${TELEGRAM_BOT_TOKEN:-}" ]]; then
   echo "It is an installation secret held by the Solar process, not by the"
   echo "workspace. To send from an agent, use the gated MCP operation"
   echo "telegram.send (through solar_execute), which needs an approval granted out of band."
-  exit 1
+  exit "$not_sent"
 fi
 
 if [[ -z "${TELEGRAM_CHAT_ID:-}" ]]; then
   echo "Missing required key: TELEGRAM_CHAT_ID"
   echo "Define it in .env (root) or environment."
-  exit 1
+  exit "$not_sent"
+fi
+
+# Exit 80 is reserved for definite non-delivery. Never propagate a curl exit code.
+if ! command -v python3 >/dev/null 2>&1; then
+  echo "Missing dependency: python3"
+  exit "$not_sent"
 fi
 
 if ! command -v curl >/dev/null 2>&1; then
   echo "Missing dependency: curl"
-  exit 1
+  exit "$not_sent"
 fi
 
 msg="${1:-}"
@@ -89,7 +102,7 @@ fi
 if [[ -z "$msg" ]]; then
   echo "Message is required."
   usage
-  exit 1
+  exit "$not_sent"
 fi
 
 parse_mode="${TELEGRAM_PARSE_MODE:-$parse_mode_default}"
@@ -104,13 +117,31 @@ curl_args=(
 if [[ "$(printf '%s' "$parse_mode" | tr '[:upper:]' '[:lower:]')" != "none" ]]; then
   curl_args+=(--data-urlencode "parse_mode=${parse_mode}")
 fi
-resp="$(curl -fsS -X POST "$api_url" "${curl_args[@]}")"
+# Keep the error body for explicit API rejections. Never retry a POST or echo its payload.
+resp="$(curl -q -sS --write-out '\n%{http_code}' -X POST "$api_url" "${curl_args[@]}")" || exit 1
+result="$(printf '%s' "$resp" | python3 -c '
+import json, sys
 
-if [[ "$resp" == *'"ok":true'* ]]; then
-  echo "OK: message sent to Telegram chat ${TELEGRAM_CHAT_ID}."
-  exit 0
+body, _, status = sys.stdin.read().rpartition("\n")
+data = json.loads(body)
+# A proxy failure or contradictory response cannot prove non-delivery.
+if status not in ("200", "400", "401", "403", "404", "429"):
+    sys.exit(1)
+if status != "200" and data.get("ok") is False and data.get("error_code") == int(status):
+    print("rejected")
+elif status == "200" and data.get("ok") is True:
+    message = data.get("result")
+    ref = message.get("message_id") if isinstance(message, dict) else None
+    print(ref if type(ref) is int and ref > 0 else "unlinked")
+else:
+    sys.exit(1)
+' 2>/dev/null)" || { echo "Telegram delivery could not be confirmed." >&2; exit 1; }
+
+if [[ "$result" == rejected ]]; then
+  echo "Telegram rejected the message." >&2
+  exit "$not_sent"
 fi
-
-echo "Telegram send failed: unexpected API response."
-echo "$resp"
-exit 1
+echo "OK: message sent to Telegram chat ${TELEGRAM_CHAT_ID}."
+if [[ "${SOLAR_TELEGRAM_PRINT_MESSAGE_ID:-}" == "1" && "$result" != unlinked ]]; then
+  echo "MESSAGE_ID: $result"
+fi
