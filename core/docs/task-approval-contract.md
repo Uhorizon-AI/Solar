@@ -65,8 +65,9 @@ new wait) at one occurrence (a recurring task's `recurring_last_run`).
   deadlines when set, and commands for reviewing each. Listing opens no confirmation and changes no state.
   A recurring task that can be authorized for a later occurrence is listed even before that
   wait has a start time. Once the deadline passes, the CLI omits the expired wait and the
-  task query and console label it as expired until the worker processes it. The stored
-  task status and the worker's retirement rules are unchanged by these reads.
+  task query and console label it as expired until the worker processes it. During that
+  interval, the query suppresses the suggested authorization operation. These reads
+  leave the stored task status, admission checks and worker retirement rules in place.
 - **Recorded once.** The first claim that finds the wait writes `awaiting_approval` to `audit` (task, digest,
   occurrence, approval, start, risk; never the instructions). Polling adds nothing.
 - **Same start everywhere.** The wait began at the approval (`approved_at`); the record keeps that start, so the views

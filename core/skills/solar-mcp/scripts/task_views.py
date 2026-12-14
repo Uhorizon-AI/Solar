@@ -344,6 +344,9 @@ def view_task(task_id: str, view: str = "detail", section: str = "",
         if wait:
             base.update(solar_state.run_authorization_status(wait),
                         waiting_since=wait["since"], waiting_expires_at=wait["expires_at"])
+            if wait["expired"]:
+                readiness.update(next_operation=None,
+                                 message="The run authorization wait expired. Refresh after the worker processes it.")
     body = task["body"] or ""
     if view == "detail":
         digest = solar_state.task_digest(task["status"], task["frontmatter"], body)

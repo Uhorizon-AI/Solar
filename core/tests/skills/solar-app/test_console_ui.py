@@ -1256,11 +1256,20 @@ async function settled() {
     channels: [{ channel: "async-task", n: 2, avg_duration_ms: 200000 }, { channel: "other", n: 1, avg_duration_ms: null }],
     recent: [{ ts: "2026-10-24T10:00:00Z", provider: "codex", status: "success", token_groups: [tokenGroup(0, 5)], duration_ms: 200000, duration_source: "timestamps" },
              { ts: "2026-10-24T11:00:00Z", status: "success", token_groups: [], duration_ms: null }] };
-  page = boot(Object.assign({}, calm, { "/api/console/executions": { body: execData }, "/api/console/capacity": { body: {} } }));
+  const capacity = { waiting: [
+    { title: "Current wait", kind: "authorization", reason: "awaiting_approval" },
+    { title: "Elapsed wait", kind: "authorization", reason: "approval_wait_expired" }
+  ], wait_counts: { authorization: 2 } };
+  page = boot(Object.assign({}, calm, { "/api/console/executions": { body: execData },
+    "/api/console/capacity": { body: capacity } }));
   await settled();
   page.click({ "data-screen": "ejecuciones" });
   await settled();
   view = page.els.health.innerHTML;
+  need(view, "Authorization 2</span>", "capacity counter uses the shared authorization category");
+  need(view, "Run authorization pending</div>", "capacity labels the current wait");
+  need(view, "Run authorization wait expired</div>", "capacity labels the elapsed wait");
+  lack(view, "Authorization pending</span>", "capacity category does not label expired waits as pending");
   need(view, 'class="runs-scroll" role="region" tabindex="0"', "recent runs scroll region is keyboard accessible");
   const recentRuns = view.slice(view.indexOf('class="runs-scroll"'));
   need(recentRuns, '<div>Input</div><div>Output</div>', "distinct persistent column labels");

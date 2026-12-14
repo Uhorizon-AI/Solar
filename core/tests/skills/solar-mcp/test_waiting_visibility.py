@@ -110,11 +110,18 @@ def test_expiry_is_consistent_across_operator_surfaces(solar_env, monkeypatch, c
             assert row["approval_wait_expired"] is expired
             assert waiting["reason"] == ("approval_wait_expired" if expired else "awaiting_approval")
             assert not store.audit_rows("approval_wait_expired")
-        for shown in (listed(task_id), *(search(scope="tasks", task_id=task_id, view=view)
-                                         for view in ("detail", "status"))):
+        task_views = [search(scope="tasks", task_id=task_id, view=view) for view in ("detail", "status")]
+        for shown in (listed(task_id), *task_views):
             assert shown["status"] == "queued" and shown["awaiting_approval"] is not expired
             assert shown["status_label"] == row["status_label"]
             assert shown["row_version"] == before["row_version"]
+        for shown in task_views:
+            readiness = shown["readiness"]
+            if expired:
+                assert readiness["next_operation"] is None
+                assert "wait expired" in readiness["message"]
+            else:
+                assert readiness["next_operation"]["arguments"]["operation"] == "task.authorize_run"
         waited = run("task.wait", dict(task_id=task_id, timeout_seconds=1))
         assert waited["approval_wait_expired"] is expired
 
