@@ -325,7 +325,7 @@ def _queued_next(frontmatter, risk: str, task_id: str, row_version: int) -> str:
     import solar_state
     if risk != "low":
         return (f"{solar_state.RUN_AUTHORIZATION_LABEL}. Confirm task.authorize_run to let this task run "
-                "because the executor cannot confine it to a verified read-only profile "
+                "because it is not confined to a verified read-only profile "
                 + _authorize_hint(task_id, row_version) + ".")
     if solar_state.value_of(dict(frontmatter).get("execution_profile") or "") == "ask_readonly_v1":
         return ("Queued. The client is asked for its read-only mode (a request, not a guarantee) "

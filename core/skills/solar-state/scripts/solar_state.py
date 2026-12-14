@@ -4954,7 +4954,10 @@ class Session(_ContinuationMixin):
     def _approval_wait_for_row(self, row, moment: float) -> Optional[dict]:
         if row["status"] != "queued":
             return None
-        pairs = json.loads(row["frontmatter"])
+        try:
+            pairs = json.loads(row["frontmatter"])
+        except json.JSONDecodeError:
+            return None  # tasks_unapproved reports unreadable records as missing approval.
         if not needs_run_authorization(pairs) or approval_state(pairs, row["body"]) is not None:
             return None
         return _wait_info(self.conn, row["id"], pairs, moment)
