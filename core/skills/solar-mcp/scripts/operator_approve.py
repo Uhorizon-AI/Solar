@@ -10,7 +10,7 @@ form (a transport failure, not a policy decision).
     solar approve async_execution.apply
     solar approve telegram.send --chat-id ID --text TEXT [--parse-mode Markdown|HTML]
     solar approve continuation.resolve <task id or prefix> approve|reject [--comment TEXT]
-    solar approve --pending      (read only: the waits that still have no decision)
+    solar approve --pending      (read only: run authorizations and continuation decisions)
 
 After the operator types `yes` on an interactive terminal, this command runs the operation
 itself. It leaves no grant behind, so no approval id reaches an agent. There is no `--yes`.
@@ -23,6 +23,7 @@ from __future__ import annotations
 import argparse
 import getpass
 import os
+import shlex
 import sys
 from pathlib import Path
 
@@ -317,22 +318,38 @@ def telegram_send(arguments: dict, tty) -> int:
 # --------------------------------------------------------------------------
 
 def pending() -> int:
-    """Read only: every wait that still has no decision, oldest first. Needs no terminal and records nothing."""
+    """List pending operator actions. Needs no terminal and records nothing."""
     solar_state = _state()
-    with solar_state.read_session() as store:
-        waits = store.continuation_pending()
-    if not waits:
+    try:
+        with solar_state.read_session() as store:
+            runs = [wait for wait in store.pending_run_authorizations() if wait["since"]]
+            waits = store.continuation_pending()
+    except solar_state.StateError as exc:
+        raise Refused(str(exc)) from None
+    if not runs and not waits:
         print("No decision is pending.")
         return 0
-    print(f"{len(waits)} decision(s) pending (oldest first). Decide with: "
-          "solar approve continuation.resolve <task id> approve|reject [--comment TEXT]\n")
+    if runs:
+        print(f"{len(runs)} run authorization(s) pending")
+    for run in runs:
+        task = shlex.quote(run["task_id"])
+        print(f"- {run['task_id']}  {approval_text._line(run['title'], 100)}  "
+              f"[{solar_state.RUN_AUTHORIZATION_LABEL}]")
+        print(f"    since {run['since']}"
+              + (f"  authorize before {run['expires_at']}" if run["expires_at"] else ""))
+        print(f"    review with: solar approve task.authorize_run -- {task}")
+    if waits:
+        print(f"{len(waits)} decision(s) pending (continuations, oldest first)")
     for wait in waits:
+        task = shlex.quote(wait["task_id"])
         print(f"- {wait['task_id']}  {approval_text._line(wait['title'], 100)}")
         print(f"    work {approval_text._line(wait['work_ref'], 80)} / {approval_text._line(wait['step_id'], 80)}"
               f"  proposal {approval_text._line(wait['proposal_ref'], 80)}  since {wait['created_at']}"
               + (f"  decide before {wait['claim_before']}" if wait["claim_before"] else ""))
         if wait["question"]:
             print("    question: " + approval_text._line(wait["question"], 300))
+        print(f"    approve with: solar approve continuation.resolve -- {task} approve")
+        print(f"    reject with:  solar approve continuation.resolve -- {task} reject")
     return 0
 
 
@@ -382,7 +399,7 @@ def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="solar approve", description=__doc__.split("\n\n")[0],
                                      epilog="Operator channel: for the human at the terminal. Agents use solar_execute.")
     parser.add_argument("--pending", action="store_true",
-                        help="list the waits that still have no decision (read only)")
+                        help="list pending run authorizations and continuation decisions (read only)")
     sub = parser.add_subparsers(dest="operation", required=False, metavar="<operation>")
     run = sub.add_parser("task.authorize_run", help="let a queued, unconfined task run")
     run.add_argument("task", help="task id, or a prefix of at least 8 characters")

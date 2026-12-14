@@ -184,6 +184,8 @@ def _schedule(values: dict) -> dict:
 
 
 def _row(task: dict, waits: Optional[dict] = None) -> dict:
+    import solar_state
+
     values = _values(task)
     row = dict(id=task["id"], title=task["title"], status=task["status"], priority=task["priority"],
                recurring=bool(task["recurring"]), row_version=task["row_version"],
@@ -191,7 +193,8 @@ def _row(task: dict, waits: Optional[dict] = None) -> dict:
                revises_task_id=values.get("revises_task_id"))
     wait = (waits or {}).get(task["id"])
     if wait:
-        row.update(awaiting_approval=True, waiting_since=wait["since"], waiting_expires_at=wait["expires_at"])
+        row.update(awaiting_approval=True, status_label=solar_state.RUN_AUTHORIZATION_LABEL,
+                   waiting_since=wait["since"], waiting_expires_at=wait["expires_at"])
     return row
 
 
@@ -330,12 +333,14 @@ def view_task(task_id: str, view: str = "detail", section: str = "",
                       "SELECT ts, from_status, to_status, actor FROM task_events "
                       "WHERE task_id = ? ORDER BY seq", (task["id"],))]
         cancel_requested = store.cancellation_requested(task["id"])
-        wait = store.approval_wait(task["id"]) or {}
+        wait = (store.approval_wait(task["id"]) or {}) if readiness is not None else {}
     values = _values(task)
     base = dict(id=task["id"], title=task["title"], status=task["status"],
                 row_version=task["row_version"], view=view)
     if readiness is not None:
         base["readiness"] = readiness
+        if wait:
+            base["status_label"] = solar_state.RUN_AUTHORIZATION_LABEL
     body = task["body"] or ""
     if view == "detail":
         digest = solar_state.task_digest(task["status"], task["frontmatter"], body)
@@ -344,8 +349,7 @@ def view_task(task_id: str, view: str = "detail", section: str = "",
                       schedule=_schedule(values), digest=digest,
                       approved_digest=values.get("approved_digest"),
                       risk=solar_state.run_risk(task["frontmatter"]),
-                      awaiting_approval=(task["status"] == "queued"
-                                         and solar_state.needs_run_authorization(task["frontmatter"])),
+                      awaiting_approval=bool(wait),
                       waiting_since=wait.get("since"), waiting_expires_at=wait.get("expires_at"),
                       revises_task_id=values.get("revises_task_id"),
                       archived_reason=values.get("archived_reason"),
@@ -380,8 +384,7 @@ def view_task(task_id: str, view: str = "detail", section: str = "",
                     schedule=_schedule(values))
     if view == "status":
         return dict(base, risk=solar_state.run_risk(task["frontmatter"]),
-                    awaiting_approval=(task["status"] == "queued"
-                                       and solar_state.needs_run_authorization(task["frontmatter"])),
+                    awaiting_approval=bool(wait),
                     waiting_since=wait.get("since"), waiting_expires_at=wait.get("expires_at"),
                     claimed_by=values.get("claimed_by"), claimed_at=values.get("claimed_at"),
                     **({"continuation": waiting_on} if waiting_on is not None else {}),

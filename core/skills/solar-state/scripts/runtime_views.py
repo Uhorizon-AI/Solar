@@ -469,6 +469,7 @@ def console_tasks(store):
     # What the worker will refuse is read from the stored approval itself, so a queued
     # task shows it right after an upgrade, before any poll, and a rename does not hide it.
     unapproved = {row['id']: row['reason'] for row in store.tasks_unapproved()}
+    awaiting_authorization = {wait['task_id'] for wait in store.pending_run_authorizations()}
     rows = store.conn.execute(
         "SELECT id, status, title, provider, origin_channel, created, updated, "
         "completed_at, recurring, parent_task_id, "
@@ -491,6 +492,8 @@ def console_tasks(store):
         item['duration_source'] = last.get('duration_source')
         if row['id'] in unapproved:
             item['approval_digest_mismatch'] = dict(reason=unapproved[row['id']])
+        if row['id'] in awaiting_authorization:
+            item.update(awaiting_approval=True, status_label=solar_state.RUN_AUTHORIZATION_LABEL)
         tasks.append(item)
         bucket = by_status.setdefault(item['status'], {'n': 0, 'recurring': 0})
         bucket['n'] += 1

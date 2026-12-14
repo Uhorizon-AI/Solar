@@ -2621,6 +2621,7 @@ def needs_run_authorization(pairs: list[list[str]]) -> bool:
 
 APPROVAL_WAIT_ENV = "SOLAR_APPROVAL_WAIT_HOURS"
 APPROVAL_WAIT_DEFAULT_HOURS = 72.0
+RUN_AUTHORIZATION_LABEL = "Run authorization pending"
 _NOTICE_EVENTS = ("awaiting_approval", "approval_wait_expired")
 
 
@@ -3424,8 +3425,7 @@ class _ContinuationMixin:
             return dict(recorded=new, task_id=task_id, continuation_id=row["id"])
 
     def continuation_pending(self) -> list[dict]:
-        """Every wait that still has no decision and can still be decided, oldest first: what
-        `solar approve --pending` shows."""
+        """Every continuation that can still be decided, oldest first."""
         out = []
         for wait in self.conn.execute("SELECT * FROM continuations WHERE state = 'waiting' "
                                       "AND first_claim_at IS NULL ORDER BY created_at, rowid").fetchall():
@@ -4931,13 +4931,32 @@ class Session(_ContinuationMixin):
             out.append(item)
         return out
 
-    def approval_wait(self, task_id: str) -> Optional[dict]:
-        """`{since, expires_at}` of a queued task that waits for `task.authorize_run`, else None."""
-        row = self.conn.execute("SELECT status, frontmatter FROM tasks WHERE id = ?", (task_id,)).fetchone()
-        if row is None or row["status"] != "queued":
+    def _approval_wait_for_row(self, row) -> Optional[dict]:
+        if row["status"] != "queued":
             return None
         pairs = json.loads(row["frontmatter"])
-        return _wait_info(self.conn, task_id, pairs) if needs_run_authorization(pairs) else None
+        if not needs_run_authorization(pairs) or approval_state(pairs, row["body"]) is not None:
+            return None
+        return _wait_info(self.conn, row["id"], pairs)
+
+    def approval_wait(self, task_id: str) -> Optional[dict]:
+        """`{since, expires_at}` of a queued task that waits for `task.authorize_run`, else None."""
+        row = self.conn.execute(
+            "SELECT id, status, frontmatter, body FROM tasks WHERE id = ?", (task_id,)).fetchone()
+        return self._approval_wait_for_row(row) if row else None
+
+    def pending_run_authorizations(self) -> list[dict]:
+        """Queued tasks with valid content approval and an unexpired need for run authorization."""
+        moment = _epoch(_now())
+        rows = self.conn.execute(
+            "SELECT id, status, title, frontmatter, body FROM tasks WHERE status = 'queued' ORDER BY created, id")
+        pending = []
+        for row in rows:
+            wait = self._approval_wait_for_row(row)
+            if wait is None or (wait["expires_at"] and _epoch(wait["expires_at"]) <= moment):
+                continue
+            pending.append(dict(task_id=row["id"], title=row["title"], **wait))
+        return pending
 
     SHORT_ID_MIN = 8
 

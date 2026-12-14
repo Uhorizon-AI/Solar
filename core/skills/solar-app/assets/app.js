@@ -141,7 +141,8 @@
       cap_title: "Capacity and waiting", cap_used: "places in use", cap_of: "of", cap_simul: "Running at once",
       cap_free: "free", cap_waiting: "Waiting", cap_none_waiting: "Nothing is waiting.", cap_none_running: "Nothing is running.",
       wait_dependency: "Dependency", wait_resource: "Resource", wait_provider: "Provider limit", wait_capacity: "Capacity",
-      wait_authorization: "Authorization pending", wait_recovery: "Recovery", wait_other: "Other",
+      wait_authorization: "Authorization pending", task_run_authorization_pending: "Run authorization pending",
+      wait_recovery: "Recovery", wait_other: "Other",
       cfg_title: "Applied configuration", cfg_revision: "Revision", cfg_global: "Global capacity", cfg_provider: "Provider limits",
       cfg_exclusive: "Exclusive wait (s)", cfg_none_provider: "none", cfg_no_pending: "The proposal file has no pending differences.",
       cfg_pending: "Pending differences (not applied until confirmed):", cfg_applied: "applied", cfg_proposed: "proposed",
@@ -346,7 +347,8 @@
       cap_title: "Capacidad y esperas", cap_used: "plazas en uso", cap_of: "de", cap_simul: "En marcha a la vez",
       cap_free: "libres", cap_waiting: "En espera", cap_none_waiting: "Nada está esperando.", cap_none_running: "No hay nada en marcha.",
       wait_dependency: "Dependencia", wait_resource: "Recurso", wait_provider: "Límite de proveedor", wait_capacity: "Capacidad",
-      wait_authorization: "Autorización pendiente", wait_recovery: "Recuperación", wait_other: "Otro",
+      wait_authorization: "Autorización pendiente", task_run_authorization_pending: "Autorización de ejecución pendiente",
+      wait_recovery: "Recuperación", wait_other: "Otro",
       cfg_title: "Configuración aplicada", cfg_revision: "Revisión", cfg_global: "Capacidad global", cfg_provider: "Límites por proveedor",
       cfg_exclusive: "Espera exclusiva (s)", cfg_none_provider: "ninguno", cfg_no_pending: "El archivo de propuesta no tiene diferencias pendientes.",
       cfg_pending: "Diferencias pendientes (no se aplican hasta confirmarlas):", cfg_applied: "aplicado", cfg_proposed: "propuesto",
@@ -595,6 +597,9 @@
     return decimal((v / 86400000).toFixed(1)) + " d";
   }
   function ts(status) { return statusRow(status); }
+  function taskStatus(task) {
+    return task.awaiting_approval ? {tone: "warn", glyph: "…", label: t("task_run_authorization_pending")} : ts(task.status);
+  }
   function refusedBox(reason) {
     return '<div class="card" style="display:flex;flex-direction:column;gap:8px">' +
       pill("err", "▲", t("route_refused")) +
@@ -1061,7 +1066,7 @@
     if (visibleIds.indexOf(ui.task) < 0 && !keepFolded) ui.task = (planned.filter(function (row) { return !row[3]; }).map(function (row) { return row[0].id; })[0]) || visibleIds[0] || null;
     var rows = planned.map(function (row) {
       var task = row[0], level = row[1], nKids = row[2], dim = row[3];
-      var spec = ts(task.status);
+      var spec = taskStatus(task);
       var cls = (task.status === "error" ? "err " : "") + (ui.task === task.id ? "sel " : "") + (dim ? "dim" : "");
       return '<div class="row trow pick ' + cls + '" data-task="' + esc(task.id) + '">' +
         "<div>" + pill(spec.tone, spec.glyph, spec.label) + "</div>" +
@@ -1110,7 +1115,7 @@
   }
 
   function taskDetail(task, byId, kids, history, olderVersions) {
-    var spec = ts(task.status);
+    var spec = taskStatus(task);
     var children = (kids[task.id] || []).map(function (id) { return byId[id]; }).filter(Boolean);
     // The endpoint lists events oldest first (ts, seq); the detail shows the newest on top.
     var events = history.filter(function (event) { return event.task_id === task.id; }).reverse();
@@ -1120,12 +1125,12 @@
       return '<div class="' + (index === 0 ? "now" : "") + '"><div style="font-weight:500">' + esc(what) + '</div><div class="note">' + esc(fmt(event.ts, true)) + "</div></div>";
     }).join("") || '<div class="note">' + esc(t("no_history")) + "</div>";
     var kidHtml = children.map(function (child) {
-      var childSpec = ts(child.status);
+      var childSpec = taskStatus(child);
       return '<div class="row pick" style="grid-template-columns:auto minmax(0,1fr);padding:6px 4px;min-height:36px" data-task="' + esc(child.id) + '">' +
         pill(childSpec.tone, childSpec.glyph, "") + "<span>" + esc(child.title || child.id) + "</span></div>";
     }).join("");
     var versionHtml = (olderVersions || []).map(function (old) {
-      var oldSpec = ts(old.status);
+      var oldSpec = taskStatus(old);
       return '<div class="row pick" style="grid-template-columns:auto minmax(0,1fr);padding:6px 4px;min-height:36px" data-task="' + esc(old.id) + '">' +
         pill(oldSpec.tone, oldSpec.glyph, oldSpec.label) + "<span>" + esc(old.title || old.id) + ' <span class="note">' + esc(fmtDay(old.created_at)) + "</span></span></div>";
     }).join("");
@@ -1482,7 +1487,8 @@
     var waiting = (data.waiting || []).map(function (row) {
       return '<div class="row" style="grid-template-columns:minmax(0,1fr) 130px minmax(0,1fr)"><div style="font-weight:500">' +
         esc(row.title || row.id) + "</div><div>" + pill(row.kind === "recovery" ? "warn" : "neu", "…", waitKindLabel(row.kind)) +
-        '</div><div class="note mono">' + esc(row.reason) + "</div></div>";
+        '</div><div class="note mono">' +
+        esc(row.reason === "awaiting_approval" ? t("task_run_authorization_pending") : row.reason) + "</div></div>";
     }).join("");
     var recovery = (data.recovery || []).map(function (row) {
       return '<div class="row err" style="grid-template-columns:minmax(0,1fr) 170px minmax(0,1fr)"><div style="font-weight:500">' +

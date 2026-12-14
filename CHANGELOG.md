@@ -6,6 +6,9 @@ The format is based on Keep a Changelog.
 
 ## [Unreleased]
 
+### Fixed
+- CLI and tasks (#184, #212): `solar approve --pending` lists live run authorizations alongside continuation decisions with IDs, expiry times and review commands. Approval responses, task queries and the console identify tasks waiting for run authorization while keeping their stored status `queued`.
+
 ### Added
 - Continuations (#209) expose the decision outcome, source and note in `decision`. Telegram sends now require Python 3. With `SOLAR_TELEGRAM_PRINT_MESSAGE_ID=1`, exit 80 identifies definite non-delivery. Unconfirmed answers use the workspace language.
 - continuation (#209): opt-in preparation of ONE ordinary one-off draft task together with a versioned human-decision wait (`continuation.prepare`), a local native-confirmation decision with recoverable receipts (`continuation.resolve`, `solar_search` `view=continuation`), queue and claim guards, a durable use-once first-claim marker and passive read surfaces. Schema v10 is additive and backed up; code that speaks v9 refuses it. The decision never creates, approves, queues or runs a task and is not run authorization. See `core/docs/continuation-contract.md`.

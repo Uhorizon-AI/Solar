@@ -47,6 +47,11 @@ After the digest gate, the claim applies the risk gate (`needs_run_authorization
 verified implementation for its provider, or not read-only) stays `queued` with the reason
 `awaiting_approval` until `run_authorized_digest` equals `approved_digest`. A confined task runs at once.
 
+The stored lifecycle status stays `queued`. Approval responses, task queries and the console display
+**Run authorization pending** while authorization is needed. Draft creation and scheduling
+warn when the executor will require a second confirmation after content approval. A change to the
+approved schedule withdraws both permissions because the schedule is part of the approved content.
+
 A recurring task keeps its authorization for every repeat, and `task.requeue` (error to queued) keeps it too, while the digest does not change. Requeue checks that the stored content approval is still valid before moving the task: an absent, legacy or mismatching approval leaves it in `error` and returns `task_approval_required` with `task.return_to_draft` as the recovery operation. Return it to draft before approving again. If the failure was appended as plain text outside a runtime section, first use `task.update` to restore the intended instructions without that failure text. An authored heading inside the original definition stays part of the instructions. A valid unchanged approval still requeues without withdrawing its execution consent. When `approved_definition` is present, requeue trims `## Execution Error` only from the generated content after that snapshot, then rechecks approval against the resulting body in the same transaction before queueing.
 
 ### The wait is visible, bounded and announced
@@ -56,6 +61,9 @@ new wait) at one occurrence (a recurring task's `recurring_last_run`).
 
 - **Visible.** `awaiting_approval`, `waiting_since` and `waiting_expires_at` in the `solar_search` task list and in
   the task detail and status views; reason, `since` and `expires_at` in the console's waiting list.
+  `solar approve --pending` lists live run authorization waits and continuation decisions with task IDs,
+  deadlines when set, and commands for reviewing each. Listing opens no confirmation and changes no state.
+  A later recurring occurrence appears once its wait has a start time.
 - **Recorded once.** The first claim that finds the wait writes `awaiting_approval` to `audit` (task, digest,
   occurrence, approval, start, risk; never the instructions). Polling adds nothing.
 - **Same start everywhere.** The wait began at the approval (`approved_at`); the record keeps that start, so the views

@@ -69,7 +69,8 @@ button is one case of that. Free text is the normal case.
 5. **Three ways to decide, one result.** Each writes the same decision and receipt and
    records how it arrived in `via`: `native_form` (MCP form), `gateway_telegram` (step 3) and
    `operator_cli` (`solar approve continuation.resolve`, which needs a real terminal and your
-   typed `yes`; `solar approve --pending` lists undecided waits and cannot be combined with an operation). The MCP operation
+   typed `yes`; `solar approve --pending` lists undecided waits alongside pending run authorizations and
+   cannot be combined with an operation). The MCP operation
    stays native-only for an agent; the gateway needs the n8n secret and an allow-listed chat (the chat, not
    an individual sender, is what it authenticates); and the terminal needs a controlling tty. A tty proves a
    terminal is attached, not that a person is typing: a process allowed to create and drive a pseudo-terminal

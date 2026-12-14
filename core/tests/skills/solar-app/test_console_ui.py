@@ -994,6 +994,17 @@ async function settled() {
   // Recurring mark after the id, always visible, labelled, not a pill.
   need(view, '<span class="rmark" role="img" aria-label="recurring">↻</span>', "recurring mark");
 
+  const approvalQueue = fixture([mk("waiting", "queued", { awaiting_approval: true }), mk("ready", "queued")]);
+  page = await open(approvalQueue);
+  view = page.els.health.innerHTML;
+  need(view, 'aria-label="Queue, 2 tasks"', "authorization wait stays in the queue group");
+  need(view, '<span class="pill warn">… Run authorization pending</span>', "authorization label in the task list");
+  need(view, '<span class="pill plain">≡ Queued</span>', "ordinary queued status");
+  page.click({ "data-task": "waiting" });
+  if ((page.els.health.innerHTML.match(/Run authorization pending/g) || []).length !== 2) {
+    throw new Error("authorization label should be shown in both the row and its detail");
+  }
+
   // Default filter: Running if anything runs, else Errors if any, else Queue. Decided at each opening.
   const only = (statuses) => fixture(statuses.map((status, i) => mk("s" + i, status)));
   page = await open(everything);

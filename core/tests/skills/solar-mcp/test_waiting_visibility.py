@@ -6,7 +6,7 @@ import json
 
 import runtime_views
 import solar_state
-from mcp_helpers import call, execute, search
+from mcp_helpers import call, execute, run, search
 
 CLIENT_CONSENT = True
 
@@ -47,6 +47,40 @@ def test_the_task_itself_carries_the_same_dates(solar_env):
         assert shown["awaiting_approval"] is True
         assert shown["waiting_since"] == listed(made["id"])["waiting_since"]
         assert shown["waiting_expires_at"] == listed(made["id"])["waiting_expires_at"]
+
+
+def test_approval_and_all_task_views_label_the_same_wait(solar_env):
+    draft = make("Waits")
+    assert "task.authorize_run" in draft["next"]
+    approved = run("task.approve", dict(task_id=draft["id"], expected_row_version=draft["row_version"]))
+    task_id = draft["id"]
+    label = "Run authorization pending"
+    assert approved["to_status"] == "queued" and approved["status_label"] == label
+    assert "Confirm task.authorize_run" in approved["next"]
+    assert listed(task_id)["status_label"] == label
+    for view in ("detail", "status"):
+        assert search(scope="tasks", task_id=task_id, view=view)["status_label"] == label
+    with solar_state.read_session() as store:
+        console = next(row for row in runtime_views.console_tasks(store)["tasks"] if row["id"] == task_id)
+    assert console["status"] == "queued" and console["awaiting_approval"] and console["status_label"] == label
+    assert claim(task_id)["reason"] == "awaiting_approval"
+
+
+def test_a_schedule_change_withdraws_execution_authorization(solar_env):
+    draft = make("Reschedule")
+    planned = run("task.schedule", dict(task_id=draft["id"], expected_row_version=draft["row_version"],
+                                       scheduled_time="10:00", scheduled_timezone="Europe/Madrid"))
+    task = run("task.approve", dict(task_id=draft["id"], expected_row_version=planned["row_version"]))
+    outcome, error = execute("task.authorize_run", dict(task_id=task["id"], expected_row_version=task["row_version"]))
+    assert not error, outcome
+    status = search(scope="tasks", task_id=task["id"], view="status")
+    change = run("task.schedule", dict(task_id=task["id"], expected_row_version=status["row_version"],
+                                      scheduled_time="11:00"))
+    assert change["status"] == "draft" and change["needs_approval"]
+    assert "task.authorize_run" in change["next"]
+    approved = run("task.approve", dict(task_id=task["id"], expected_row_version=change["row_version"]))
+    assert approved["awaiting_approval"] and approved["status_label"] == "Run authorization pending"
+    assert claim(task["id"])["reason"] == "awaiting_approval"
 
 
 def test_authorizing_clears_the_wait_from_every_view(solar_env):

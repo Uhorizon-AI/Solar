@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import subprocess
 import sys
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
@@ -16,7 +17,7 @@ import conversation_log
 import operations
 import operator_approve as op
 import solar_state
-from mcp_helpers import call
+from mcp_helpers import call, execute, run
 from test_continuation_operations import prepare, prepare_args  # noqa: F401  (also the `env` fixture)
 from test_continuation_operations import env  # noqa: F401
 from test_operator_approve import terminal
@@ -138,6 +139,50 @@ def test_pending_lists_undecided_waits_and_needs_no_terminal(env, capsys):
 def test_pending_says_so_when_nothing_waits(env, capsys):
     assert op.main(["x", "--pending"]) == 0
     assert "No decision is pending." in capsys.readouterr().out
+
+
+def test_pending_lists_each_execution_wait_with_a_review_command(env, capsys, monkeypatch):
+    monkeypatch.setenv(solar_state.APPROVAL_WAIT_ENV, "72")
+    runs = [run("task.create", dict(title=title, instructions="Write the report.", queue=True))
+            for title in ("First report", "Second report")]
+    with solar_state.read_session() as store:
+        before = store.audit_rows()
+    assert op.main(["x", "--pending"]) == 0
+    shown = capsys.readouterr().out
+    assert "2 run authorization(s) pending" in shown
+    assert "No decision is pending." not in shown
+    assert shown.count("authorize before") == 2
+    for task in runs:
+        assert f"solar approve task.authorize_run -- {task['id']}" in shown
+    with solar_state.read_session() as store:
+        assert store.audit_rows() == before
+        assert all(store.task_get(task["id"])["row_version"] == task["row_version"] for task in runs)
+
+
+def test_pending_shows_both_wait_types_and_removes_only_the_resolved_entry(env, capsys):
+    prepare(question="Ship it?")
+    task = run("task.create", dict(title="Daily metric", instructions="Write the metric.", queue=True))
+    assert op.main(["x", "--pending"]) == 0
+    shown = capsys.readouterr().out
+    assert "1 run authorization(s) pending" in shown and "1 decision(s) pending" in shown
+    assert "Ship it?" in shown and "Daily metric" in shown
+    outcome, error = execute("task.authorize_run", dict(task_id=task["id"], expected_row_version=task["row_version"]))
+    assert not error, outcome
+    assert op.main(["x", "--pending"]) == 0
+    shown = capsys.readouterr().out
+    assert "1 decision(s) pending" in shown and task["id"] not in shown
+
+
+def test_pending_ignores_expired_run_authorizations_without_retiring_them(env, capsys, monkeypatch):
+    monkeypatch.setenv(solar_state.APPROVAL_WAIT_ENV, "1")
+    task = run("task.create", dict(title="Old report", instructions="Write the report.", queue=True))
+    future = datetime.now(timezone.utc) + timedelta(hours=2)
+    monkeypatch.setattr(solar_state, "_now", lambda: future.isoformat())
+    assert op.main(["x", "--pending"]) == 0
+    assert capsys.readouterr().out.strip() == "No decision is pending."
+    with solar_state.read_session() as store:
+        assert store.task_status(task["id"]) == "queued"
+        assert not store.audit_rows("approval_wait_expired")
 
 
 def test_the_terminal_records_a_decision_with_its_own_path_and_queues_nothing(env, monkeypatch):
