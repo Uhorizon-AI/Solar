@@ -305,19 +305,22 @@ def test_profile_outside_the_registry_never_opens_an_attempt(ready):
             store.token_attempt_start(task, token_of(store, task), 'r', 'codex')
 
 
-@pytest.mark.parametrize(("versions", "models", "expected"), [
-    (("1", "1"), ("model-a", "model-a"), {"input_tokens": 6, "output_tokens": 2}),
-    (("1", "1"), (None, None), {"input_tokens": 6, "output_tokens": 2}),
-    ((None, None), ("model-a", "model-a"), None),
-    (("1", "1"), ("model-a", None), None),
+@pytest.mark.parametrize(("versions", "models", "breakdown", "expected"), [
+    (("1", "1"), ("model-a", "model-a"), {}, {"input_tokens": 6, "output_tokens": 2}),
+    (("1", "1"), (None, None), {}, {"input_tokens": 6, "output_tokens": 2}),
+    ((None, None), ("model-a", "model-a"), {}, None),
+    (("1", "1"), ("model-a", None), {}, None),
+    (("1", "1"), ("model-a", "model-a"), {"model-b": {}}, None),
+    (("1", "1"), (None, None), {"model-a": {}, "model-b": {}}, None),
 ])
-def test_task_input_totals_respect_cli_and_model_compatibility(versions, models, expected):
+def test_task_input_totals_respect_cli_and_model_compatibility(versions, models, breakdown, expected):
     from token_usage import project, task_input_totals
 
     attempts = []
     for i, (version, model) in enumerate(zip(versions, models)):
         event = observation(input_tokens=3, output_tokens=1)
         event["model"] = model
+        event["model_usage"] = breakdown
         attempts.append(dict(id=str(i), execution_id=str(i), provider="codex", cli_version=version,
                              status="success", finished_at="finish", observations=[{"original": event}]))
     timing = dict(ended_at="finish", runs=[{}, {}])

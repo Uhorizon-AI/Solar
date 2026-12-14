@@ -80,6 +80,13 @@ def metrics(usage):
     return result
 
 
+def _ambiguous_terminal_model(event):
+    breakdown = event.get("model_usage") or {}
+    model = event.get("model")
+    return (event.get("model_usage_keys_dropped") or len(breakdown) > 1
+            or (model and breakdown and model not in breakdown))
+
+
 def project(attempts):
     coverage = {key: {'available': 0, 'launched': 0} for key in METRICS}
     groups = {}
@@ -111,11 +118,10 @@ def project(attempts):
         final = finals[0] if len(finals) == 1 else {}
         breakdown = final.get('model_usage') or {}
         model = final.get('model')
-        if len(breakdown) > 1 or final.get('model_usage_keys_dropped'):
+        if _ambiguous_terminal_model(final):
             model = None
-        elif len(breakdown) == 1:
-            only_model = next(iter(breakdown))
-            model = only_model if not model or model == only_model else None
+        elif breakdown:
+            model = next(iter(breakdown))
         attempt['model'] = model
         launched = attempt.get('launch_confirmed', attempt['status'] not in {'prepared', 'not_launched'})
         for name in METRICS:
@@ -150,14 +156,14 @@ def task_input_totals(usage, timing, provider):
     versions = {g["cli_version"] for g in groups}
     models = {g["model"] for g in groups}
     provider = (provider or "").strip().lower()
-    mixed_model_usage = any(
-        o["original"].get("model_usage_keys_dropped") or len(o["original"].get("model_usage") or {}) > 1
-        for a in attempts for o in a["observations"] if o["original"].get("terminal")
+    ambiguous_model = any(
+        _ambiguous_terminal_model(record["original"])
+        for attempt in attempts for record in attempt["observations"] if record["original"].get("terminal")
     )
     if (len(attempts) != count
             or len({a["execution_id"] for a in attempts if a["coverage"] == "available"}) != count
             or len(providers) != 1 or (provider and provider not in providers)
-            or len(versions) != 1 or None in versions or len(models) != 1 or mixed_model_usage):
+            or len(versions) != 1 or None in versions or len(models) != 1 or ambiguous_model):
         return None
     return {
         name: sum(g["metrics"][name]["subtotal"] or 0 for g in groups)

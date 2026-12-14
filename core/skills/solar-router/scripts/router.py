@@ -1239,6 +1239,10 @@ def _run_task_input_provider(provider, prompt, state_home, identity):
         not override or all(flag in shlex.split(override) for flag in output_flags(provider)))
     observer = StateObserver(solar_state, identity["task_id"], identity["token"],
                              identity["router_id"], provider, task_input=True)
+    if identity.get("unrecorded_attempt"):
+        observer.capture_problem("prior_attempt_unrecorded")
+    if observer.id is None:
+        identity["unrecorded_attempt"] = True
     outcome = "failed"
     try:
         if structured:
@@ -1252,11 +1256,7 @@ def _run_task_input_provider(provider, prompt, state_home, identity):
         outcome = "timeout"
         raise
     finally:
-        try:
-            observer.finish(outcome, launch_unconfirmed=not structured)
-        except Exception:
-            # Final measurement failure must not discard a completed answer.
-            pass
+        observer.finish(outcome, launch_unconfirmed=not structured)
 
 
 def run_with_fallback(prompt: str, state_home: Optional[str] = None, *, task_input_run=None) -> tuple:
@@ -1782,7 +1782,7 @@ def _route(raw: str, state_home: Optional[str] = None) -> Dict[str, Any]:
             if (not isinstance(task_input_run, dict) or set(task_input_run) != {"task_id", "token"}
                     or channel != "async-task" or mode != "direct_only"):
                 raise ValueError("invalid task input execution")
-            with solar_state.session() as store:
+            with solar_state.read_session() as store:
                 pinned = store.task_input_measurement_provider(task_input_run["task_id"], task_input_run["token"])
             if pinned and provider_override != pinned:
                 raise ValueError("task input provider mismatch")

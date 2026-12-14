@@ -667,16 +667,23 @@ def test_a_meter_that_cannot_persist_rejected_counters_keeps_the_client_failure(
     assert meter.problem == 'persistence_failed'
 
 
-@pytest.mark.parametrize("stale", [False, True])
-def test_task_input_observation_write_failure_preserves_answer_only_for_current_owner(
-        isolated_runtime, tmp_path, monkeypatch, stale):
+@pytest.mark.parametrize(("stage", "stale", "priority"), [
+    ("observe", False, False), ("observe", True, False),
+    ("finish", False, False), ("finish", True, False),
+    ("start", False, False), ("start", True, False), ("start", False, True),
+    ("prior_unrecorded", False, True),
+])
+def test_task_input_capture_failure_preserves_answer_only_for_current_owner(
+        isolated_runtime, tmp_path, monkeypatch, stage, stale, priority):
     import sqlite3
     import router
     import solar_state as st
 
     with st.session() as store:
-        task = store.task_create([("title", "Report"), ("provider", "Codex"), ("notify_when", "delivery")],
-                                 "Prepare a report.", status="draft")
+        fields = [("title", "Report"), ("notify_when", "delivery")]
+        if not priority:
+            fields.append(("provider", "Codex"))
+        task = store.task_create(fields, "Prepare a report.", status="draft")
         store.task_approve(task)
         claim = store.task_claim_detail(task, "test-worker")
         assert claim["claimed"]
@@ -692,21 +699,51 @@ def test_task_input_observation_write_failure_preserves_answer_only_for_current_
     stub.chmod(0o700)
     monkeypatch.setattr(PROVIDERS["codex"], "resolve_binary", lambda _: str(stub))
 
-    def fail_observation(*args, **kwargs):
+    def fail_write(*args, **kwargs):
         if stale:
             raise st.StaleToken("fixture stale reservation")
         raise sqlite3.OperationalError("fixture unavailable")
 
-    monkeypatch.setattr(st.Session, "token_observe", fail_observation)
+    if priority:
+        monkeypatch.setenv("SOLAR_ROUTER_PROVIDER_PRIORITY", "codex,claude")
+    if stage == "prior_unrecorded":
+        monkeypatch.setenv("SOLAR_ROUTER_PROVIDER_PRIORITY", "claude,codex")
+        monkeypatch.setenv("SOLAR_ROUTER_CLAUDE_CMD", "plain-fixture")
+        original_start = st.Session.token_attempt_start
+
+        def start(self, task_id, token, router_id, provider, *args, **kwargs):
+            if provider == "claude":
+                fail_write()
+            return original_start(self, task_id, token, router_id, provider, *args, **kwargs)
+
+        def fail_plain(_prompt):
+            raise RuntimeError("Plain fallback fixture")
+
+        monkeypatch.setattr(st.Session, "token_attempt_start", start)
+        monkeypatch.setattr(PROVIDERS["claude"], "run", fail_plain)
+    else:
+        write = {"start": "token_attempt_start", "observe": "token_observe", "finish": "token_attempt_finish"}
+        monkeypatch.setattr(st.Session, write[stage], fail_write)
+
     payload = dict(request_id="input-meter-fixture", text="Prepare a report.", channel="async-task",
-                   mode="direct_only", provider="codex", task_input_run=dict(task_id=task, token=claim["token"]))
+                   mode="direct_only", task_input_run=dict(task_id=task, token=claim["token"]))
+    if not priority:
+        payload["provider"] = "codex"
     result = router.route(json.dumps(payload))
     if stale:
         assert result["status"] == "failed"
     else:
         assert result["status"] == "success", result
+        assert result["provider_used"] == "codex"
         assert result["reply_text"] == "Report ready"
         with st.session() as store:
             usage = store.task_token_usage(task)
-        assert usage["attempts"][0]["reason"] == "persistence_failed"
         assert not usage["subtotals"]
+        if stage == "start":
+            assert not usage["attempts"]
+        else:
+            assert usage["attempts"][0]["reason"] == {
+                "observe": "persistence_failed",
+                "finish": "unfinished",
+                "prior_unrecorded": "prior_attempt_unrecorded",
+            }[stage]

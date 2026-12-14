@@ -3816,9 +3816,12 @@ class Session(_ContinuationMixin):
                     other_ms=max(0, total - running - waiting), runs=runs, waits=questions, source="timestamps")
 
     def task_input_measurement_provider(self, task_id: str, token: str) -> Optional[str]:
-        """Verify the current ordinary task before attributing router activity to it."""
-        with _transaction(self.conn) as conn:
-            return self._task_input_measurement_provider(conn, task_id, token)
+        """Verify the current ordinary task in a read snapshot before provider execution."""
+        self.conn.execute("BEGIN")
+        try:
+            return self._task_input_measurement_provider(self.conn, task_id, token)
+        finally:
+            self.conn.execute("ROLLBACK")
 
     def _task_input_measurement_provider(self, conn, task_id, token):
         snapshot = _execution_snapshot(conn, task_id, token)

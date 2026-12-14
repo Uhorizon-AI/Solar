@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import os
 import selectors
+import sqlite3
 import subprocess
 import tempfile
 import time
@@ -242,12 +243,20 @@ class StateObserver:
         self.task_input = task_input
         self.started = False
         self.problem = None
-        with state.session() as store:
-            kwargs = {"task_input": True} if task_input else {}
-            self.id = store.token_attempt_start(task_id, token, router_id, provider, model, **kwargs)
+        self.id = None
+        try:
+            with state.session() as store:
+                kwargs = {"task_input": True} if task_input else {}
+                self.id = store.token_attempt_start(task_id, token, router_id, provider, model, **kwargs)
+        except (sqlite3.OperationalError, OSError, state.StateBusy, state.StateUnavailable):
+            if not task_input:
+                raise
+            self.capture_problem('persistence_failed')
 
     def launched(self, binary, version):
         self.started = True
+        if self.id is None:
+            return
         try:
             with self.state.session() as store:
                 store.token_attempt_launch(self.id, self.token, binary=binary, cli_version=version)
@@ -255,6 +264,8 @@ class StateObserver:
             self._persistence_failed(exc)
 
     def __call__(self, position, observation):
+        if self.id is None:
+            return
         try:
             with self.state.session() as store:
                 store.token_observe(self.id, self.token, position, observation)
@@ -266,7 +277,8 @@ class StateObserver:
     def _persistence_failed(self, exc):
         self.capture_problem('persistence_failed')
         if self.task_input:
-            if isinstance(exc, self.state.StaleToken):
+            if isinstance(exc, (self.state.StaleToken, self.state.ReviewInputsInvalid,
+                                self.state.ContinuationInvariantBroken)):
                 raise exc
             return
         raise CaptureError('token_capture_persistence_failed') from exc
@@ -275,9 +287,10 @@ class StateObserver:
         self.problem = self.problem or code
 
     def finish(self, status, *, launch_unconfirmed=False):
+        if self.id is None:
+            return
         try:
             with self.state.session() as store:
                 store.token_attempt_finish(self.id, self.token, status if self.started or launch_unconfirmed else 'not_launched', self.problem)
         except Exception as exc:
-            self.capture_problem('persistence_failed')
-            raise CaptureError('token_capture_persistence_failed') from exc
+            self._persistence_failed(exc)
