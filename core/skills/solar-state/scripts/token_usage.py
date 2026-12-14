@@ -137,3 +137,24 @@ def project(attempts):
             'partial_count': sum(a['coverage'] == 'partial' for a in attempts),
             'not_available_count': sum(a['coverage'] == 'not_available' for a in attempts),
             'host_client': 'not_observed', 'prices': 'not_in_scope'}
+
+
+def task_input_totals(usage, timing, provider):
+    """Report a task total only with compatible coverage of every active interval."""
+    groups = usage['subtotals']
+    if not groups or timing["ended_at"] is None:
+        return None
+    count = len(timing["runs"])
+    attempts = usage['attempts']
+    providers = {g["provider"] for g in groups}
+    if (len(attempts) != count
+            or len({a["execution_id"] for a in attempts if a["coverage"] == "available"}) != count
+            or len(providers) != 1 or (provider and provider not in providers)
+            or len({g["cli_version"] for g in groups}) != 1
+            or len({g["model"] for g in groups if g["model"]}) > 1):
+        return None
+    return {
+        name: sum(g["metrics"][name]["subtotal"] or 0 for g in groups)
+        if sum(g["metrics"][name]["available"] for g in groups) == count else None
+        for name in ("input_tokens", "output_tokens")
+    }

@@ -277,6 +277,7 @@ def call_router(
     provider: Optional[str],
     execution=None,
     state_home: Optional[Dict[str, str]] = None,
+    task_input: bool = False,
 ) -> Dict[str, Any]:
     """
     Call solar-router v3 with channel=async-task, mode=direct_only.
@@ -302,6 +303,8 @@ def call_router(
         payload["execution"] = execution
     if state_home:
         payload["state_home"] = state_home
+    if task_input:
+        payload["task_input_run"] = dict(task_id=task_id, token=_token())
 
     proc = run_managed(
         [router_python, str(router_script)],
@@ -1305,7 +1308,7 @@ def main() -> int:
     print(f"  Calling router (channel=async-task, mode=direct_only, provider={task_provider or 'priority'}) ...", flush=True)
     try:
         response = call_router(router_script, task_id, prompt, task_provider, execution=execution,
-                               state_home=state_home)
+                               state_home=state_home, **({"task_input": True} if input_context is not None else {}))
     except ProcessCancelled:
         _acknowledge(task_id)
         return 130

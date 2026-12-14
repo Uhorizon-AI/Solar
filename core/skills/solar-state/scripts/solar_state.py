@@ -3770,6 +3770,68 @@ class Session(_ContinuationMixin):
                 (task_id, _field(pairs, "approved_row_version"))).fetchone()
             return dict(previous) if previous is not None else {}
 
+    def task_input_timing(self, task_id: str) -> Optional[dict]:
+        """Trace elapsed, active and human-wait time from durable UTC timestamps."""
+        waits = self.conn.execute(
+            "SELECT id, asked_at, answered_at, closed_at FROM task_input_questions "
+            "WHERE task_id = ? ORDER BY id", (task_id,)).fetchall()
+        if not waits:
+            return None
+        clock = _now()
+
+        def elapsed(start, end):
+            delta = datetime.fromisoformat(end.replace("Z", "+00:00")) - datetime.fromisoformat(start.replace("Z", "+00:00"))
+            return max(0, int(delta.total_seconds() * 1000))
+
+        def interval(start, end, **evidence):
+            return dict(started_at=start, ended_at=end, duration_ms=elapsed(start, end or clock), **evidence)
+
+        runs = []
+        active = None
+        ended = None
+        for seq, ts, old, new in self.conn.execute(
+                "SELECT seq, ts, from_status, to_status FROM task_events WHERE task_id = ? ORDER BY seq", (task_id,)):
+            if new == "active" and old != "active":
+                active = (seq, ts)
+                ended = None
+            elif old == "active" and new != "active" and active is not None:
+                runs.append(interval(active[1], ts, start_event=active[0], end_event=seq))
+                active = None
+            if new in TERMINAL_STATUSES and ended is None:
+                ended = ts
+            elif new in ("draft", "planned", "queued", "active"):
+                ended = None
+        if active is not None:
+            runs.append(interval(active[1], None, start_event=active[0], end_event=None))
+        if not runs:
+            return None
+        questions = [interval(row["asked_at"], row["answered_at"] or row["closed_at"],
+                              question_id=row["id"], answered_at=row["answered_at"], closed_at=row["closed_at"])
+                     for row in waits]
+        started = runs[0]["started_at"]
+        total = elapsed(started, ended or clock)
+        running = sum(run["duration_ms"] for run in runs)
+        waiting = sum(wait["duration_ms"] for wait in questions)
+        return dict(started_at=started, ended_at=ended, elapsed_ms=total, active_ms=running, waiting_ms=waiting,
+                    other_ms=max(0, total - running - waiting), runs=runs, waits=questions, source="timestamps")
+
+    def task_input_measurement_provider(self, task_id: str, token: str) -> Optional[str]:
+        """Verify the current ordinary task before attributing router activity to it."""
+        with _transaction(self.conn) as conn:
+            return self._task_input_measurement_provider(conn, task_id, token)
+
+    def _task_input_measurement_provider(self, conn, task_id, token):
+        snapshot = _execution_snapshot(conn, task_id, token)
+        task = self.task_get(task_id)
+        pairs = task["frontmatter"]
+        if not _task_input_enabled(pairs) or needs_run_authorization(pairs):
+            raise ReviewInputsInvalid("task_input_measurement_invalid")
+        previous = conn.execute(
+            "SELECT provider FROM task_input_questions WHERE task_id = ? AND approval_version = ? "
+            "AND answer IS NOT NULL ORDER BY id DESC LIMIT 1",
+            (task_id, _field(pairs, "approved_row_version"))).fetchone()
+        return previous["provider"] if previous is not None else snapshot["fields"]["provider"]
+
     def task_input_pause(self, task_id: str, *, token: str, provider: str, chat_id: str,
                          question: str, checkpoint: str) -> Optional[int]:
         """Park this claim and persist its checkpoint before telling Telegram about it."""
@@ -5533,15 +5595,19 @@ class Session(_ContinuationMixin):
     # -- audit -------------------------------------------------------------
 
     def token_attempt_start(self, task_id: str, token: str, router_id: str,
-                            provider: str, requested_model=None) -> str:
+                            provider: str, requested_model=None, *, task_input: bool = False) -> str:
         """Bind evidence to the live activation without touching its approved snapshot."""
         with _transaction(self.conn) as conn:
-            snap = _execution_snapshot(conn, task_id, token)
-            # Every verified execution profile is metered; an unknown one never opens an attempt.
-            if snap["fields"]["execution_profile"] not in VERIFIED_PROFILES:
-                raise ReviewInputsInvalid("review_input_mismatch")
-            if snap["fields"]["provider"] != provider:
-                raise ReviewInputsInvalid("review_input_mismatch")
+            if task_input:
+                expected = self._task_input_measurement_provider(conn, task_id, token)
+                if provider not in VERIFIED_PROFILES["ask_readonly_v1"] or expected and expected != provider:
+                    raise ReviewInputsInvalid("task_input_measurement_invalid")
+            else:
+                snap = _execution_snapshot(conn, task_id, token)
+                if snap["fields"]["execution_profile"] not in VERIFIED_PROFILES:
+                    raise ReviewInputsInvalid("review_input_mismatch")
+                if snap["fields"]["provider"] != provider:
+                    raise ReviewInputsInvalid("review_input_mismatch")
             execution_id = conn.execute(
                 "SELECT execution_id FROM execution_reservations WHERE task_id = ?", (task_id,)).fetchone()[0]
             if conn.execute("SELECT 1 FROM token_attempts WHERE execution_id = ? AND finished_at IS NULL",

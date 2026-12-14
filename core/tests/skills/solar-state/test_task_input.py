@@ -112,3 +112,27 @@ def test_a_noncanonical_question_id_leaves_the_wait_unlinked(store, message_ref)
     assert store.task_claim_detail(task, "test-worker") == dict(claimed=False, reason="awaiting_task_input")
     assert store.task_input_link(question, "900")
     assert store.task_input_wait(task)["state"] == "waiting"
+
+
+def test_timing_separates_active_human_wait_and_dispatch_delay(store, monkeypatch):
+    stamp = "2026-12-15T01:00:"
+    seconds = 0
+    monkeypatch.setattr(solar_state, "_now", lambda: f"{stamp}{seconds:02d}Z")
+    task, token = active_task(store)
+    seconds = 3
+    store.task_input_link(pause(store, task, token), "900")
+    seconds = 20
+    assert store.task_input_answer("4242", "900", "901", "October")["result"] == "accepted"
+    seconds = 22
+    claim = store.task_claim_detail(task, "test-worker")
+    assert claim["claimed"]
+    seconds = 28
+    store.task_complete(task, token=claim["token"])
+
+    timing = store.task_input_timing(task)
+    assert (timing["elapsed_ms"], timing["active_ms"], timing["waiting_ms"], timing["other_ms"]) == (
+        28000, 9000, 17000, 2000)
+    assert [r["duration_ms"] for r in timing["runs"]] == [3000, 6000]
+    assert all(r["start_event"] < r["end_event"] for r in timing["runs"])
+    assert timing["waits"][0]["answered_at"] == "2026-12-15T01:00:20Z"
+    assert store.task_token_usage(task)["attempts"] == []

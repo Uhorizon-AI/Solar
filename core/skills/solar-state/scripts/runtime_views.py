@@ -414,6 +414,11 @@ def console_task_detail(store, task_id, full=False):
         pass
     result = {'id': task_id, 'context': None, 'context_error': None, 'configuration': {}}
     result['token_usage'] = store.task_token_usage(task_id)
+    timing = store.task_input_timing(task_id)
+    if timing is not None:
+        import token_usage
+        result['task_timing'] = timing
+        result['task_input_tokens'] = token_usage.task_input_totals(result['token_usage'], timing, row['provider'])
     if not isinstance(task.get('frontmatter'), (list, tuple)):
         result['context_error'] = 'frontmatter_unreadable'
     else:
@@ -443,7 +448,7 @@ def _console_token_groups(store, router_ids=None):
         args = tuple(router_ids)
     for row in store.conn.execute(sql, args):
         usage = store.task_token_usage(row[0])
-        tasks[row[0]] = usage['subtotals']
+        tasks[row[0]] = usage
         by_router = {}
         for attempt in usage['attempts']:
             key = attempt.get('router_id')
@@ -460,7 +465,9 @@ def console_tasks(store):
     Reads the tables. Does not touch the v4 views.
     """
     tasks = []
-    token_groups, _ = _console_token_groups(store)
+    import token_usage
+    usage_by_task, _ = _console_token_groups(store)
+    input_tasks = {row[0] for row in store.conn.execute("SELECT DISTINCT task_id FROM task_input_questions")}
     last_runs = {}
     for run in _console_execution_ends(store):
         if run.get('task_id'):
@@ -486,10 +493,16 @@ def console_tasks(store):
             parent_id=row['parent_task_id'],
             revises_task_id=solar_state.value_of(row['revises']) or None,
         )
-        item['token_groups'] = token_groups.get(row['id'], [])
+        usage = usage_by_task.get(row['id'])
+        item['token_groups'] = usage['subtotals'] if usage is not None else []
         last = last_runs.get(row['id'], {})
         item['duration_ms'] = last.get('duration_ms')
         item['duration_source'] = last.get('duration_source')
+        if row['id'] in input_tasks:
+            timing = store.task_input_timing(row['id'])
+            if timing is not None:
+                item['task_timing'] = {key: timing[key] for key in ('elapsed_ms', 'active_ms', 'waiting_ms', 'other_ms')}
+                item['task_input_tokens'] = token_usage.task_input_totals(usage, timing, row['provider']) if usage else None
         if row['id'] in unapproved:
             item['approval_digest_mismatch'] = dict(reason=unapproved[row['id']])
         if row['id'] in authorization_waits:

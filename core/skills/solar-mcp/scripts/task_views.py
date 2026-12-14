@@ -317,7 +317,13 @@ def view_task(task_id: str, view: str = "detail", section: str = "",
         task = _resolve(store, task_id)
         readiness = store.task_authorization_readiness(task["id"]) if view in ("detail", "status") else None
         if view == "usage":
-            return dict(id=task["id"], row_version=task["row_version"], view=view, token_usage=store.task_token_usage(task["id"]))
+            usage = store.task_token_usage(task["id"])
+            result = dict(id=task["id"], row_version=task["row_version"], view=view, token_usage=usage)
+            timing = store.task_input_timing(task["id"])
+            if timing is not None:
+                from token_usage import task_input_totals
+                result.update(task_timing=timing, task_input_tokens=task_input_totals(usage, timing, task.get("provider")))
+            return result
         if view == "continuation":
             # Read-only: no grant, task state or approval is touched, whatever the receipt says.
             wait = store.continuation_view(task["id"])

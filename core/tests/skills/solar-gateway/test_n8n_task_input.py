@@ -69,6 +69,10 @@ print(200)
     provider.write_text(f"""
 import json, sys
 from pathlib import Path
+if sys.argv[1:] == ["--version"]:
+    print("codex synthetic metering fixture")
+    raise SystemExit(0)
+assert "--json" in sys.argv
 prompt = sys.argv[-1]
 with Path({str(prompts)!r}).open("a") as log:
     log.write(json.dumps(prompt) + "\\n")
@@ -116,9 +120,12 @@ else:
         output = "<delivery>El envío a terceros requiere autorización.</delivery>"
     else:
         raise AssertionError(answer)
-print(output + "\\n<solar_summary>Fictional report preparation.</solar_summary>")
+print(json.dumps(dict(type="item.completed", item=dict(type="agent_message",
+                                                       text=output + "\\n<solar_summary>Fictional report preparation.</solar_summary>"))))
+counts = dict(input_tokens=40, output_tokens=8) if marker not in prompt else dict(input_tokens=64, output_tokens=11)
+print(json.dumps(dict(type="turn.completed", model="codex-fixture", usage=counts)))
 """)
-    monkeypatch.setenv("SOLAR_ROUTER_CODEX_CMD", shlex.join([sys.executable, str(provider)]))
+    monkeypatch.setenv("SOLAR_ROUTER_CODEX_CMD", shlex.join([sys.executable, str(provider), "--json"]))
     monkeypatch.setenv("SOLAR_ROUTER_PROVIDER_PRIORITY", "codex")
     monkeypatch.setenv("SOLAR_AI_ROUTER_PYTHON", sys.executable)
 
@@ -215,6 +222,16 @@ def test_a_direct_answer_resumes_and_delivers_the_report_once(rig):
     assert messages[-1]["text"] == REPORT and messages[-1]["chat_id"] == "456"
     assert reply(rig, question, "new reply", "1002")["decision"]["kind"] == "continuation_input_closed"
     assert len(rig.prompts()) == 2 and ANSWER in rig.prompts()[-1]
+    import runtime_views
+    with rig.state.session() as store:
+        usage = store.task_token_usage(task)
+        assert [a["metrics"]["input_tokens"] for a in usage["attempts"]] == [40, 64]
+        assert [a["metrics"]["output_tokens"] for a in usage["attempts"]] == [8, 11]
+        assert len({a["execution_id"] for a in usage["attempts"]}) == 2
+        detail = runtime_views.console_task_detail(store, task)
+        assert detail["task_input_tokens"] == dict(input_tokens=104, output_tokens=19)
+        assert len(detail["task_timing"]["runs"]) == 2
+        assert len(detail["task_timing"]["waits"]) == 1
 
 
 def test_an_insufficient_reply_asks_again_and_old_thread_cannot_resume(rig):
