@@ -1,0 +1,89 @@
+"""State transitions and approval boundaries for one-off information waits."""
+
+import json
+
+import pytest
+
+import solar_state
+
+
+@pytest.fixture
+def store(ready):
+    with solar_state.session(ready, auto_backup=False) as session:
+        yield session
+
+
+def active_task(store, **fields):
+    task = store.task_create(
+        [("title", '"Prepare a report"'), ("provider", "codex"), ("notify_when", "delivery"), *fields.items()],
+        "Prepare a report.", status="draft",
+    )
+    store.task_approve(task)
+    claim = store.task_claim_detail(task, "test-worker")
+    assert claim["claimed"]
+    return task, claim["token"]
+
+
+def pause(store, task, token):
+    return store.task_input_pause(task, token=token, provider="codex", chat_id="4242",
+                                  question="Which months?", checkpoint="A report requires a date range.")
+
+
+@pytest.mark.parametrize("declaration", ["resources", "access_policy"])
+def test_a_task_holding_resources_cannot_pause(store, declaration):
+    value = ("report-lock" if declaration == "resources"
+             else json.dumps(dict(version=1, mode="read", scopes=[], resources=["report-lock"])))
+    task, token = active_task(store, **{declaration: value})
+    assert store.task_input_context(task, token=token) is None
+    with pytest.raises(solar_state.TransitionRefused, match="not eligible"):
+        pause(store, task, token)
+    assert store.task_status(task) == "active"
+    assert store.task_input_wait(task) is None
+    held = store.conn.execute(
+        "SELECT name FROM reservation_resources WHERE token = ?", (token,)).fetchall()
+    assert [row["name"] for row in held] == ["report-lock"]
+
+
+def test_a_question_without_a_message_id_stays_ineligible(store):
+    task, token = active_task(store)
+    assert pause(store, task, token)
+    assert store.task_input_wait(task)["state"] == "unlinked"
+    assert store.task_input_answer("4242", "900", "901", "October") is None
+    assert store.task_claim_detail(task, "test-worker") == dict(claimed=False, reason="awaiting_task_input")
+    assert store.task_status(task) == "queued"
+
+
+def test_a_cancelled_wait_rejects_late_answers(store):
+    task, token = active_task(store)
+    store.task_input_link(pause(store, task, token), "900")
+    digest = store.task_field(task, "approved_digest")
+    store.task_cancel(task)
+    assert store.task_input_wait(task) is None
+    assert store.task_input_answer("4242", "900", "901", "October") == dict(result="closed", task_id=task)
+    assert store.task_status(task) == "cancelled"
+    assert store.task_field(task, "approved_digest") == digest
+    assert store.task_field(task, "run_authorized_digest") is None
+
+
+def test_an_old_question_cannot_authorize_or_resume_a_new_approval(store):
+    task, token = active_task(store)
+    store.task_input_link(pause(store, task, token), "900")
+    approved_version = store.task_field(task, "approved_row_version")
+    store.task_return_to_draft(task, expected_row_version=store.task_get(task)["row_version"])
+    store.task_approve(task, consent="client")
+    assert store.task_field(task, "approved_row_version") != approved_version
+    digest = store.task_field(task, "approved_digest")
+    assert store.task_input_answer("4242", "900", "901", "Yes, October") == dict(result="closed", task_id=task)
+    assert store.task_input_wait(task) is None
+    assert store.task_field(task, "approved_digest") == digest
+    assert store.task_field(task, "run_authorized_digest") is None
+    assert store.task_claim_detail(task, "test-worker") == dict(claimed=False, reason="awaiting_approval")
+
+
+def test_a_blank_or_wrong_chat_reply_leaves_the_question_open(store):
+    task, token = active_task(store)
+    store.task_input_link(pause(store, task, token), "900")
+    assert store.task_input_answer("143", "900", "901", "October") is None
+    assert store.task_input_answer("4242", "900", "901", " \n ") == dict(result="invalid", task_id=task)
+    assert store.task_input_wait(task)["state"] == "waiting"
+    assert store.task_input_answer("4242", "900", "902", "October") == dict(result="accepted", task_id=task)

@@ -2774,9 +2774,10 @@ def _task_input_enabled(pairs: list[list[str]]) -> bool:
         and (_field(pairs, "executor") or "").lower() != "local"
         and not any(_field(pairs, key) for key in (
             "execution_profile", "parent_task_id", "subtask_policy", "continuation_policy",
-            "state_home", "resources", "subtask_ids",
+            "state_home", "subtask_ids",
         ))
         and bool({"completed", "delivery"}.intersection(_csv(_field(pairs, "notify_when"))))
+        and not _access_of(pairs).resources
     )
 
 
@@ -3815,7 +3816,7 @@ class Session(_ContinuationMixin):
                     or not _task_input_enabled(pairs) or approval_state(pairs, task["body"]) is not None
                     or self.cancellation_requested(task_id)):
                 return dict(result="closed", task_id=task_id)
-            if not reply_ref or len(text) > CONTINUATION_COMMENT_MAX:
+            if not reply_ref or not text.strip() or len(text) > CONTINUATION_COMMENT_MAX:
                 return dict(result="invalid", task_id=task_id)
             conn.execute("UPDATE task_input_questions SET answer = ?, reply_ref = ?, answered_at = ? WHERE id = ?",
                          (text, reply_ref, _now(), question["id"]))

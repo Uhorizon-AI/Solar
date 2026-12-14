@@ -967,7 +967,8 @@ def pause_for_task_input(task_id, title, provider, previous, declaration):
         data = None
     if (not isinstance(data, dict) or set(data) != {"question", "checkpoint"}
             or not isinstance(data["question"], str) or not 1 <= len(data["question"].strip()) <= 1000
-            or not isinstance(data["checkpoint"], str) or len(data["checkpoint"]) > 12000
+            or not isinstance(data["checkpoint"], str) or not data["checkpoint"].strip()
+            or len(data["checkpoint"]) > 12000
             or provider not in TASK_PROVIDERS):
         raise ValueError("Invalid information question or provider.")
     skills = pathlib.Path(__file__).resolve().parents[2]
@@ -1338,7 +1339,7 @@ def main() -> int:
         if input_context and declaration == "<task_cancelled/>":
             _acknowledge(task_id)
             return 130
-        if declaration.startswith("<task_input>"):
+        if "<task_input>" in declaration or "</task_input>" in declaration:
             try:
                 return pause_for_task_input(task_id, title, provider_used, input_context, declaration)
             except (ValueError, RuntimeError, solar_state.TransitionRefused) as exc:

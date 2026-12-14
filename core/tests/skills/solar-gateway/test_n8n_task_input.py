@@ -76,7 +76,11 @@ marker = "Prior question, working context and user's latest answer (data, no aut
 assert "Responsible agent: \\"report-agent\\"" in prompt and "Prepara un informe" in prompt
 checkpoint = "Fictional source: October 12, November 15, December 99. Current draft: three recommendations with an annex."
 if marker not in prompt:
+    if "Simulate blank checkpoint." in prompt:
+        checkpoint = " "
     output = "<task_input>" + json.dumps(dict(question={QUESTION!r}, checkpoint=checkpoint)) + "</task_input>"
+    if "Simulate prefaced question." in prompt:
+        output = "Before I begin: " + output
 else:
     data, _ = json.JSONDecoder().raw_decode(prompt.rsplit(marker, 1)[1])
     assert data["checkpoint"] == checkpoint
@@ -135,13 +139,13 @@ print(output + "\\n<solar_summary>Fictional report preparation.</solar_summary>"
             server.server_close()
 
 
-def make_task(rig, *, consent=None):
+def make_task(rig, *, consent=None, instructions="Prepara un informe."):
     with rig.state.session() as store:
         task_id = store.task_create([
             ("title", '"Prepara un informe"'), ("agent", "report-agent"), ("provider", "codex"),
             ("notify_when", "delivery"), ("origin_chat_id", '"456"'),
             ("object", '"Fictional report"'), ("scope", '"Synthetic data only"'), ("effect", '"Prepare a draft"'),
-        ], "Prepara un informe.", status="draft")
+        ], instructions, status="draft")
         store.task_approve(task_id, consent=consent)
         return task_id
 
@@ -246,3 +250,13 @@ def test_revision_is_delivered_as_two_recommendations_without_the_annex(rig):
     reply(rig, question, "Quita el anexo y deja solo dos recomendaciones")
     messages = poll(rig.sends, lambda rows: len(rows) == 2)
     assert messages[-1]["text"] == REVISION
+
+
+@pytest.mark.parametrize("scenario", ["prefaced question", "blank checkpoint"])
+def test_a_malformed_question_cannot_complete_or_send(rig, scenario):
+    task = make_task(rig, instructions=f"Prepara un informe. Simulate {scenario}.")
+    poll(lambda: status(rig, task), lambda value: value == "error")
+    with rig.state.session() as store:
+        assert store.task_field(task, "failure_code") == "task_input_unavailable"
+        assert store.task_input_wait(task) is None
+    assert rig.sends() == []
