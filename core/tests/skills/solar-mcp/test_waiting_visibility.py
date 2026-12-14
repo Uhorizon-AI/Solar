@@ -3,10 +3,12 @@ itself and the console, with when the wait began and when it ends. Nothing here 
 from __future__ import annotations
 
 import json
+from datetime import datetime, timedelta
 
+import operator_approve
 import runtime_views
 import solar_state
-from mcp_helpers import call, execute, search
+from mcp_helpers import call, execute, run, search
 
 CLIENT_CONSENT = True
 
@@ -49,6 +51,40 @@ def test_the_task_itself_carries_the_same_dates(solar_env):
         assert shown["waiting_expires_at"] == listed(made["id"])["waiting_expires_at"]
 
 
+def test_approval_and_all_task_views_label_the_same_wait(solar_env):
+    draft = make("Waits")
+    assert "task.authorize_run" in draft["next"]
+    approved = run("task.approve", dict(task_id=draft["id"], expected_row_version=draft["row_version"]))
+    task_id = draft["id"]
+    label = "Run authorization pending"
+    assert approved["to_status"] == "queued" and approved["status_label"] == label
+    assert "Confirm task.authorize_run" in approved["next"]
+    assert listed(task_id)["status_label"] == label
+    for view in ("detail", "status"):
+        assert search(scope="tasks", task_id=task_id, view=view)["status_label"] == label
+    with solar_state.read_session() as store:
+        console = next(row for row in runtime_views.console_tasks(store)["tasks"] if row["id"] == task_id)
+    assert console["status"] == "queued" and console["awaiting_approval"] and console["status_label"] == label
+    assert claim(task_id)["reason"] == "awaiting_approval"
+
+
+def test_a_schedule_change_withdraws_execution_authorization(solar_env):
+    draft = make("Reschedule")
+    planned = run("task.schedule", dict(task_id=draft["id"], expected_row_version=draft["row_version"],
+                                       scheduled_time="10:00", scheduled_timezone="Europe/Madrid"))
+    task = run("task.approve", dict(task_id=draft["id"], expected_row_version=planned["row_version"]))
+    outcome, error = execute("task.authorize_run", dict(task_id=task["id"], expected_row_version=task["row_version"]))
+    assert not error, outcome
+    status = search(scope="tasks", task_id=task["id"], view="status")
+    change = run("task.schedule", dict(task_id=task["id"], expected_row_version=status["row_version"],
+                                      scheduled_time="11:00"))
+    assert change["status"] == "draft" and change["needs_approval"]
+    assert "task.authorize_run" in change["next"]
+    approved = run("task.approve", dict(task_id=task["id"], expected_row_version=change["row_version"]))
+    assert approved["awaiting_approval"] and approved["status_label"] == "Run authorization pending"
+    assert claim(task["id"])["reason"] == "awaiting_approval"
+
+
 def test_authorizing_clears_the_wait_from_every_view(solar_env):
     made = make("Waits", queue=True)
     claim(made["id"])
@@ -56,6 +92,38 @@ def test_authorizing_clears_the_wait_from_every_view(solar_env):
     assert "awaiting_approval" not in listed(made["id"])
     shown = search(scope="tasks", task_id=made["id"], view="detail")
     assert shown["awaiting_approval"] is False and shown["waiting_since"] is None
+
+
+def test_expiry_is_consistent_across_operator_surfaces(solar_env, monkeypatch, capsys):
+    monkeypatch.setenv(solar_state.APPROVAL_WAIT_ENV, "1")
+    made = make("Wait across deadline", queue=True)
+    task_id = made["id"]
+    before = search(scope="tasks", task_id=task_id, view="status")
+    deadline = datetime.fromisoformat(before["waiting_expires_at"].replace("Z", "+00:00"))
+    for now, expired in ((deadline - timedelta(seconds=1), False), (deadline, True)):
+        monkeypatch.setattr(solar_state, "_wait_now", lambda: now)
+        assert operator_approve.main(["x", "--pending"]) == 0
+        assert (task_id in capsys.readouterr().out) is not expired
+        with solar_state.read_session() as store:
+            row = next(row for row in runtime_views.console_tasks(store)["tasks"] if row["id"] == task_id)
+            waiting = next(row for row in runtime_views.console_capacity(store)["waiting"] if row["id"] == task_id)
+            assert row["approval_wait_expired"] is expired
+            assert waiting["reason"] == ("approval_wait_expired" if expired else "awaiting_approval")
+            assert not store.audit_rows("approval_wait_expired")
+        task_views = [search(scope="tasks", task_id=task_id, view=view) for view in ("detail", "status")]
+        for shown in (listed(task_id), *task_views):
+            assert shown["status"] == "queued" and shown["awaiting_approval"] is not expired
+            assert shown["status_label"] == row["status_label"]
+            assert shown["row_version"] == before["row_version"]
+        for shown in task_views:
+            readiness = shown["readiness"]
+            if expired:
+                assert readiness["next_operation"] is None
+                assert "wait expired" in readiness["message"]
+            else:
+                assert readiness["next_operation"]["arguments"]["operation"] == "task.authorize_run"
+        waited = run("task.wait", dict(task_id=task_id, timeout_seconds=1))
+        assert waited["approval_wait_expired"] is expired
 
 
 def test_the_console_shows_the_wait_with_its_dates(solar_env):

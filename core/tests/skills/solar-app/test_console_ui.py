@@ -994,6 +994,19 @@ async function settled() {
   // Recurring mark after the id, always visible, labelled, not a pill.
   need(view, '<span class="rmark" role="img" aria-label="recurring">↻</span>', "recurring mark");
 
+  const approvalQueue = fixture([mk("waiting", "queued", { awaiting_approval: true }),
+    mk("expired", "queued", { approval_wait_expired: true }), mk("ready", "queued")]);
+  page = await open(approvalQueue);
+  view = page.els.health.innerHTML;
+  need(view, 'aria-label="Queue, 3 tasks"', "authorization waits stay in the queue group");
+  need(view, '<span class="pill warn">… Run authorization pending</span>', "authorization label in the task list");
+  need(view, '<span class="pill warn">… Run authorization wait expired</span>', "expired label in the task list");
+  need(view, '<span class="pill plain">≡ Queued</span>', "ordinary queued status");
+  page.click({ "data-task": "waiting" });
+  if ((page.els.health.innerHTML.match(/Run authorization pending/g) || []).length !== 2) {
+    throw new Error("authorization label should be shown in both the row and its detail");
+  }
+
   // Default filter: Running if anything runs, else Errors if any, else Queue. Decided at each opening.
   const only = (statuses) => fixture(statuses.map((status, i) => mk("s" + i, status)));
   page = await open(everything);
@@ -1243,11 +1256,20 @@ async function settled() {
     channels: [{ channel: "async-task", n: 2, avg_duration_ms: 200000 }, { channel: "other", n: 1, avg_duration_ms: null }],
     recent: [{ ts: "2026-10-24T10:00:00Z", provider: "codex", status: "success", token_groups: [tokenGroup(0, 5)], duration_ms: 200000, duration_source: "timestamps" },
              { ts: "2026-10-24T11:00:00Z", status: "success", token_groups: [], duration_ms: null }] };
-  page = boot(Object.assign({}, calm, { "/api/console/executions": { body: execData }, "/api/console/capacity": { body: {} } }));
+  const capacity = { waiting: [
+    { title: "Current wait", kind: "authorization", reason: "awaiting_approval" },
+    { title: "Elapsed wait", kind: "authorization", reason: "approval_wait_expired" }
+  ], wait_counts: { authorization: 2 } };
+  page = boot(Object.assign({}, calm, { "/api/console/executions": { body: execData },
+    "/api/console/capacity": { body: capacity } }));
   await settled();
   page.click({ "data-screen": "ejecuciones" });
   await settled();
   view = page.els.health.innerHTML;
+  need(view, "Authorization 2</span>", "capacity counter uses the shared authorization category");
+  need(view, "Run authorization pending</div>", "capacity labels the current wait");
+  need(view, "Run authorization wait expired</div>", "capacity labels the elapsed wait");
+  lack(view, "Authorization pending</span>", "capacity category does not label expired waits as pending");
   need(view, 'class="runs-scroll" role="region" tabindex="0"', "recent runs scroll region is keyboard accessible");
   const recentRuns = view.slice(view.indexOf('class="runs-scroll"'));
   need(recentRuns, '<div>Input</div><div>Output</div>', "distinct persistent column labels");

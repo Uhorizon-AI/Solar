@@ -2621,6 +2621,8 @@ def needs_run_authorization(pairs: list[list[str]]) -> bool:
 
 APPROVAL_WAIT_ENV = "SOLAR_APPROVAL_WAIT_HOURS"
 APPROVAL_WAIT_DEFAULT_HOURS = 72.0
+RUN_AUTHORIZATION_LABEL = "Run authorization pending"
+RUN_AUTHORIZATION_EXPIRED_LABEL = "Run authorization wait expired"
 _NOTICE_EVENTS = ("awaiting_approval", "approval_wait_expired")
 
 
@@ -2661,7 +2663,7 @@ def _wait_since(conn, task_id: str, pairs: list[list[str]]) -> Optional[str]:
 
 def _wait_start(pairs: list[list[str]]) -> Optional[str]:
     """When a wait that no claim has recorded yet began: at the approval. A recurring task's later occurrence
-    has no start until the claim that finds it (None), so nothing is shown and nothing is owed before."""
+    has no start or deadline until the claim that finds it, but the run can be authorized earlier."""
     if _field(pairs, "recurring_last_run"):
         return None
     start = _field(pairs, "approved_at") or ""
@@ -2672,14 +2674,30 @@ def _wait_start(pairs: list[list[str]]) -> Optional[str]:
     return start
 
 
-def _wait_info(conn, task_id: str, pairs: list[list[str]]) -> dict:
-    """When the wait for authorization began and when it expires (None: never). Reads only."""
-    since = _wait_since(conn, task_id, pairs) or _wait_start(pairs)
+def _wait_deadline(since: Optional[str]) -> Optional[float]:
     limit = approval_wait_limit()
+    return _epoch(since) + limit if since and limit is not None else None
+
+
+def _wait_now() -> datetime:
+    return datetime.now()
+
+
+def _wait_info(conn, task_id: str, pairs: list[list[str]], moment: float) -> dict:
+    """Project the wait without claiming the task or recording an expiry."""
+    since = _wait_since(conn, task_id, pairs) or _wait_start(pairs)
+    deadline = _wait_deadline(since)
     expires = None
-    if since and limit is not None:
-        expires = datetime.fromtimestamp(_epoch(since) + limit, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-    return dict(since=since, expires_at=expires)
+    if deadline is not None:
+        expires = datetime.fromtimestamp(deadline, timezone.utc).isoformat().replace("+00:00", "Z")
+    return dict(since=since, expires_at=expires, expired=deadline is not None and moment >= deadline)
+
+
+def run_authorization_status(wait: dict) -> dict:
+    """The same display fields for the task console and the task query."""
+    expired = wait["expired"]
+    return dict(awaiting_approval=not expired, approval_wait_expired=expired,
+                status_label=RUN_AUTHORIZATION_EXPIRED_LABEL if expired else RUN_AUTHORIZATION_LABEL)
 
 
 def _awaiting(conn, row, pairs: list[list[str]], moment: datetime, record: bool) -> str:
@@ -2694,8 +2712,8 @@ def _awaiting(conn, row, pairs: list[list[str]], moment: datetime, record: bool)
         since = _wait_start(pairs) or _now()          # the same start the views show before this record
         _audit(conn, "awaiting_approval", task_id=task_id, digest=digest, occurrence=occurrence,
                approval=approval, since=since, risk=run_risk(pairs), row_version=row["row_version"])
-    limit = approval_wait_limit()
-    if limit is None or moment.timestamp() - _epoch(since) < limit:
+    deadline = _wait_deadline(since)
+    if deadline is None or moment.timestamp() < deadline:
         return "awaiting_approval"
     if str(_field(pairs, "recurring") or "").lower() == "true":
         # Only this occurrence lapses: the schedule and the approval stay, the next one starts its own wait.
@@ -3424,8 +3442,7 @@ class _ContinuationMixin:
             return dict(recorded=new, task_id=task_id, continuation_id=row["id"])
 
     def continuation_pending(self) -> list[dict]:
-        """Every wait that still has no decision and can still be decided, oldest first: what
-        `solar approve --pending` shows."""
+        """Every continuation that can still be decided, oldest first."""
         out = []
         for wait in self.conn.execute("SELECT * FROM continuations WHERE state = 'waiting' "
                                       "AND first_claim_at IS NULL ORDER BY created_at, rowid").fetchall():
@@ -4898,7 +4915,7 @@ class Session(_ContinuationMixin):
         `blocked_by_exclusive`, `drain_barrier`, `maintenance`, ...) or None when it would start on
         the next pass. Reads only: nothing is claimed, stamped or audited, so a read session may
         ask it (the console does)."""
-        moment = now or datetime.now()
+        moment = now or _wait_now()
         conn = self.conn
         if maintenance_state(self.root) is not None:
             return [dict(id=row["id"], reason="maintenance") for row in conn.execute(
@@ -4927,17 +4944,46 @@ class Session(_ContinuationMixin):
                         held = held + [access]       # it would start: the next one is judged beside it
             item = dict(id=task_id, reason=reason)
             if reason == "awaiting_approval":
-                item.update(_wait_info(conn, task_id, pairs))
+                wait = _wait_info(conn, task_id, pairs, moment.timestamp())
+                item.update(since=wait["since"], expires_at=wait["expires_at"])
+                if wait["expired"]:
+                    item["reason"] = "approval_wait_expired"
             out.append(item)
         return out
 
+    def _approval_wait_for_row(self, row, moment: float) -> Optional[dict]:
+        if row["status"] != "queued":
+            return None
+        try:
+            pairs = json.loads(row["frontmatter"])
+        except json.JSONDecodeError:
+            return None  # tasks_unapproved reports unreadable records as missing approval.
+        if not needs_run_authorization(pairs) or approval_state(pairs, row["body"]) is not None:
+            return None
+        return _wait_info(self.conn, row["id"], pairs, moment)
+
     def approval_wait(self, task_id: str) -> Optional[dict]:
         """`{since, expires_at}` of a queued task that waits for `task.authorize_run`, else None."""
-        row = self.conn.execute("SELECT status, frontmatter FROM tasks WHERE id = ?", (task_id,)).fetchone()
-        if row is None or row["status"] != "queued":
-            return None
-        pairs = json.loads(row["frontmatter"])
-        return _wait_info(self.conn, task_id, pairs) if needs_run_authorization(pairs) else None
+        wait = self.run_authorization_wait(task_id)
+        return dict(since=wait["since"], expires_at=wait["expires_at"]) if wait else None
+
+    def run_authorization_wait(self, task_id: str) -> Optional[dict]:
+        """Current wait and its expiry state, including elapsed waits the worker has yet to retire."""
+        row = self.conn.execute(
+            "SELECT id, status, frontmatter, body FROM tasks WHERE id = ?", (task_id,)).fetchone()
+        return self._approval_wait_for_row(row, _wait_now().timestamp()) if row else None
+
+    def run_authorization_waits(self) -> list[dict]:
+        """Project the wait for each queued task with valid approval that still needs run consent."""
+        moment = _wait_now().timestamp()
+        rows = self.conn.execute(
+            "SELECT id, status, title, frontmatter, body FROM tasks WHERE status = 'queued' ORDER BY created, id")
+        pending = []
+        for row in rows:
+            wait = self._approval_wait_for_row(row, moment)
+            if wait is not None:
+                pending.append(dict(task_id=row["id"], title=row["title"], **wait))
+        return pending
 
     SHORT_ID_MIN = 8
 

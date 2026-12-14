@@ -324,12 +324,21 @@ def _queued_next(frontmatter, risk: str, task_id: str, row_version: int) -> str:
     """What a queued task says about itself: a question is only asked for its read-only mode."""
     import solar_state
     if risk != "low":
-        return ("Queued but waiting: it is not confined, so run task.authorize_run to let it run "
+        return (f"{solar_state.RUN_AUTHORIZATION_LABEL}. Confirm task.authorize_run to let this task run "
+                "because it is not confined to a verified read-only profile "
                 + _authorize_hint(task_id, row_version) + ".")
     if solar_state.value_of(dict(frontmatter).get("execution_profile") or "") == "ask_readonly_v1":
         return ("Queued. The client is asked for its read-only mode (a request, not a guarantee) "
                 "and it runs when a place is free.")
     return "Queued. It is confined to a verified read-only profile and runs when a place is free."
+
+
+def _authorization_preview(frontmatter) -> str:
+    import solar_state
+
+    if solar_state.run_risk(frontmatter) == "high":
+        return "After approving the task, confirm task.authorize_run before it can run."
+    return ""
 
 
 def _ask_fields(arguments: dict, derived: bool = False) -> dict:
@@ -504,6 +513,9 @@ def _do_task_create(arguments: dict) -> dict:
     result = dict(created=True, id=task_id, status="draft", row_version=task["row_version"],
                   digest=digest, activated=False,
                   next="Review it with solar_search, then approve it with task.approve.")
+    preview = _authorization_preview(task["frontmatter"])
+    if preview:
+        result["next"] += " " + preview
     declared = _zone_report(arguments)
     if declared:
         result["zone"] = declared
@@ -515,9 +527,12 @@ def _do_task_create(arguments: dict) -> dict:
                 queued = store.task_get(task_id)
             digest = solar_state.task_digest(queued["status"], queued["frontmatter"], queued["body"])
             risk = solar_state.run_risk(queued["frontmatter"])
+            waiting = solar_state.needs_run_authorization(queued["frontmatter"])
             result.update(status="queued", queued=True, row_version=queued["row_version"], digest=digest,
-                          risk=risk, awaiting_approval=solar_state.needs_run_authorization(queued["frontmatter"]),
+                          risk=risk, awaiting_approval=waiting,
                           next=_queued_next(queued["frontmatter"], risk, task_id, queued["row_version"]))
+            if waiting:
+                result["status_label"] = solar_state.RUN_AUTHORIZATION_LABEL
         except solar_state.StateError as exc:
             result.update(queued=False, queue_refused=str(exc)[:300])
     if source_id:
@@ -691,6 +706,8 @@ def _do_task_schedule(arguments: dict) -> dict:
         fields["recurring_max_runs"] = _fm(arguments["recurring_max_runs"])
     result = _edit(task_id, arguments["expected_row_version"], fields, None, "task.schedule")
     result["schedule"] = plan
+    if result["needs_approval"] and (preview := _authorization_preview(current["frontmatter"])):
+        result["next"] = preview
     return result
 
 
@@ -705,12 +722,13 @@ def _do_task_approve(arguments: dict) -> dict:
     stored = {key: solar_state.value_of(rest) for key, rest in task["frontmatter"]}
     risk = solar_state.run_risk(task["frontmatter"])
     waiting = solar_state.needs_run_authorization(task["frontmatter"])
-    return dict(approved=True, id=task_id, from_status=came, to_status="queued",
-                approved_digest=stored.get("approved_digest"), row_version=task["row_version"],
-                risk=risk, awaiting_approval=waiting,
-                next=("Waiting: it is not confined to a verified read-only profile; run task.authorize_run "
-                      "to let it run " + _authorize_hint(task_id, task["row_version"]) + "."
-                      if waiting else "Queued; it runs when a place is free."))
+    result = dict(approved=True, id=task_id, from_status=came, to_status="queued",
+                  approved_digest=stored.get("approved_digest"), row_version=task["row_version"],
+                  risk=risk, awaiting_approval=waiting,
+                  next=_queued_next(task["frontmatter"], risk, task_id, task["row_version"]))
+    if waiting:
+        result["status_label"] = solar_state.RUN_AUTHORIZATION_LABEL
+    return result
 
 
 def proposal_document(applied: dict, arguments: dict) -> dict:
@@ -971,6 +989,7 @@ def _do_task_wait(arguments: dict) -> dict:
             try:
                 with solar_state.read_session(timeout=min(lock_step, budget())) as store:
                     task = _task(store, task_id)
+                    wait = store.run_authorization_wait(task_id) if task["status"] == "queued" else None
             except solar_state.StateBusy:
                 if not yield_to_transport():
                     return cancelled_result()
@@ -998,11 +1017,14 @@ def _do_task_wait(arguments: dict) -> dict:
                         result=dict(results=shown.get("results", []),
                                     execution_log=shown.get("execution_log"),
                                     recorded=shown.get("recorded", False)))
-        if task["status"] == "queued" and solar_state.needs_run_authorization(task["frontmatter"]):
+        if wait:
+            next_step = ("The wait expired. The worker will retire it on a claim."
+                         if wait["expired"] else
+                         "The task waits for task.authorize_run; waiting longer cannot finish it. "
+                         "Authorize the run (native confirmation) and call task.wait again.")
             return dict(id=task_id, status="queued", row_version=task["row_version"],
-                        waited=False, elapsed_seconds=elapsed(), awaiting_approval=True,
-                        next="The task waits for task.authorize_run; waiting longer cannot finish it. "
-                             "Authorize the run (native confirmation) and call task.wait again.")
+                        waited=False, elapsed_seconds=elapsed(), next=next_step,
+                        **solar_state.run_authorization_status(wait))
         slice_seconds = max(0.0, min(poll, deadline - time.monotonic()))
         if slice_seconds <= 0.0:
             continue
