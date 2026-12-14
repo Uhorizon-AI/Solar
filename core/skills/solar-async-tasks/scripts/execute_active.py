@@ -941,7 +941,7 @@ def mark_task_error(
 
 TASK_INPUT_WAITING_EXIT = 21
 # Recognize malformed attempts separately from the exact declaration grammar.
-TASK_INPUT_MARKER = re.compile(r"<\s*/?\s*task_input(?![\w:.-])", re.IGNORECASE)
+TASK_INPUT_MARKER = re.compile(r"<\s*/?\s*task_input\b", re.IGNORECASE)
 TASK_INPUT_REPLY = re.compile(r"<task_input>\s*(.*?)\s*</task_input>", re.DOTALL)
 
 
@@ -1005,9 +1005,11 @@ def pause_for_task_input(task_id, title, provider, previous, declaration):
         message_ref = next((line[11:].strip() for line in sent.stdout.splitlines()
                             if line.startswith("MESSAGE_ID:") and line[11:].strip().isascii()
                             and line[11:].strip().isdigit()), None)
+        linked = False
         if sent.returncode == 0 and message_ref:
             with solar_state.session() as store:
-                store.task_input_link(question_id, message_ref)
+                linked = store.task_input_link(question_id, message_ref)
+        if linked:
             operations._audit_send(chat, text, "task-input", None, None)
             operations._log_sent(chat, text)
         else:

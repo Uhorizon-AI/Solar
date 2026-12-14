@@ -100,3 +100,15 @@ def test_a_noncanonical_reply_id_cannot_unblock_a_task(store, reply_ref):
     assert store.task_field(task, "approved_digest") == digest
     assert store.task_field(task, "run_authorized_digest") is None
     assert store.task_input_answer("4242", "900", "901", "October") == dict(result="accepted", task_id=task)
+
+
+@pytest.mark.parametrize("message_ref", ["", "0", "0900", "abc", "١٢"])
+def test_a_noncanonical_question_id_leaves_the_wait_unlinked(store, message_ref):
+    task, token = active_task(store)
+    question = pause(store, task, token)
+    assert not store.task_input_link(question, message_ref)
+    assert store.task_input_wait(task)["state"] == "unlinked"
+    assert store.task_input_answer("4242", message_ref, "901", "October") is None
+    assert store.task_claim_detail(task, "test-worker") == dict(claimed=False, reason="awaiting_task_input")
+    assert store.task_input_link(question, "900")
+    assert store.task_input_wait(task)["state"] == "waiting"

@@ -3793,10 +3793,13 @@ class Session(_ContinuationMixin):
                 (task_id, _field(pairs, "approved_row_version"), provider, chat_id,
                  question, checkpoint, _now())).lastrowid
 
-    def task_input_link(self, question_id: int, message_ref: str) -> None:
+    def task_input_link(self, question_id: int, message_ref: str) -> bool:
+        if not _TELEGRAM_MESSAGE_REF.fullmatch(message_ref or ""):
+            return False
         with _transaction(self.conn) as conn:
-            conn.execute("UPDATE task_input_questions SET question_ref = ? "
-                         "WHERE id = ? AND question_ref IS NULL", (message_ref, question_id))
+            result = conn.execute("UPDATE task_input_questions SET question_ref = ? "
+                                  "WHERE id = ? AND question_ref IS NULL", (message_ref, question_id))
+            return result.rowcount == 1
 
     def task_input_answer(self, chat_id: str, question_ref: str, reply_ref: str, text: str) -> Optional[dict]:
         """Consume exactly one authenticated, direct Telegram reply. Claiming is still the worker's job."""
