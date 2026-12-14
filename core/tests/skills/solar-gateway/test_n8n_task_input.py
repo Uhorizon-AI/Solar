@@ -91,6 +91,8 @@ if marker not in prompt:
         output = "<task_input:>"
     elif "Simulate dot delimiter." in prompt:
         output = "<task_input.>"
+    elif "Simulate truncated question tag." in prompt:
+        output = "<task_input"
     elif "Simulate mixed question and delivery." in prompt:
         output += "<delivery>This is not a completed result.</delivery>"
     elif "Simulate quoted question tag." in prompt:
@@ -271,7 +273,8 @@ def test_revision_is_delivered_as_two_recommendations_without_the_annex(rig):
 
 @pytest.mark.parametrize("scenario", [
     "prefaced question", "blank checkpoint", "self-closing question", "uppercase question",
-    "invalid tag delimiter", "namespace delimiter", "dot delimiter", "mixed question and delivery",
+    "invalid tag delimiter", "namespace delimiter", "dot delimiter", "truncated question tag",
+    "mixed question and delivery",
 ])
 def test_a_malformed_question_cannot_complete_or_send(rig, scenario):
     task = make_task(rig, instructions=f"Prepara un informe. Simulate {scenario}.")
