@@ -142,6 +142,7 @@
       cap_free: "free", cap_waiting: "Waiting", cap_none_waiting: "Nothing is waiting.", cap_none_running: "Nothing is running.",
       wait_dependency: "Dependency", wait_resource: "Resource", wait_provider: "Provider limit", wait_capacity: "Capacity",
       wait_authorization: "Authorization pending", task_run_authorization_pending: "Run authorization pending",
+      task_run_authorization_expired: "Run authorization wait expired",
       wait_recovery: "Recovery", wait_other: "Other",
       cfg_title: "Applied configuration", cfg_revision: "Revision", cfg_global: "Global capacity", cfg_provider: "Provider limits",
       cfg_exclusive: "Exclusive wait (s)", cfg_none_provider: "none", cfg_no_pending: "The proposal file has no pending differences.",
@@ -348,6 +349,7 @@
       cap_free: "libres", cap_waiting: "En espera", cap_none_waiting: "Nada está esperando.", cap_none_running: "No hay nada en marcha.",
       wait_dependency: "Dependencia", wait_resource: "Recurso", wait_provider: "Límite de proveedor", wait_capacity: "Capacidad",
       wait_authorization: "Autorización pendiente", task_run_authorization_pending: "Autorización de ejecución pendiente",
+      task_run_authorization_expired: "Espera de autorización vencida",
       wait_recovery: "Recuperación", wait_other: "Otro",
       cfg_title: "Configuración aplicada", cfg_revision: "Revisión", cfg_global: "Capacidad global", cfg_provider: "Límites por proveedor",
       cfg_exclusive: "Espera exclusiva (s)", cfg_none_provider: "ninguno", cfg_no_pending: "El archivo de propuesta no tiene diferencias pendientes.",
@@ -598,6 +600,7 @@
   }
   function ts(status) { return statusRow(status); }
   function taskStatus(task) {
+    if (task.approval_wait_expired) return {tone: "warn", glyph: "…", label: t("task_run_authorization_expired")};
     return task.awaiting_approval ? {tone: "warn", glyph: "…", label: t("task_run_authorization_pending")} : ts(task.status);
   }
   function refusedBox(reason) {
@@ -1485,10 +1488,12 @@
         esc(row.access === "declared" ? "read/write scoped" : "exclusive") + "</div></div>";
     }).join("");
     var waiting = (data.waiting || []).map(function (row) {
+      var reason = row.reason;
+      if (reason === "awaiting_approval") reason = t("task_run_authorization_pending");
+      if (reason === "approval_wait_expired") reason = t("task_run_authorization_expired");
       return '<div class="row" style="grid-template-columns:minmax(0,1fr) 130px minmax(0,1fr)"><div style="font-weight:500">' +
         esc(row.title || row.id) + "</div><div>" + pill(row.kind === "recovery" ? "warn" : "neu", "…", waitKindLabel(row.kind)) +
-        '</div><div class="note mono">' +
-        esc(row.reason === "awaiting_approval" ? t("task_run_authorization_pending") : row.reason) + "</div></div>";
+        '</div><div class="note mono">' + esc(reason) + "</div></div>";
     }).join("");
     var recovery = (data.recovery || []).map(function (row) {
       return '<div class="row err" style="grid-template-columns:minmax(0,1fr) 170px minmax(0,1fr)"><div style="font-weight:500">' +

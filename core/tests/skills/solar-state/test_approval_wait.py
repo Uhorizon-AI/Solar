@@ -327,7 +327,7 @@ def test_the_console_read_of_an_exclusive_waiter_writes_nothing(ready, clock):
         later = clock.local
     with solar_state.read_session() as reader:
         item = next(w for w in reader.queue_waits(now=later) if w["id"] == task_id)
-        assert item["reason"] == "awaiting_approval"
+        assert item["reason"] == "approval_wait_expired"
     with solar_state.session() as store:
         assert events(store, "awaiting_approval") == [] and store.task_status(task_id) == "queued"
 

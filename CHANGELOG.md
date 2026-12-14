@@ -7,7 +7,7 @@ The format is based on Keep a Changelog.
 ## [Unreleased]
 
 ### Fixed
-- CLI and tasks (#184, #212): `solar approve --pending` lists live run authorizations alongside continuation decisions with IDs, expiry times and review commands. Approval responses, task queries and the console identify tasks waiting for run authorization while keeping their stored status `queued`.
+- CLI and tasks (#184, #212): `solar approve --pending` lists live run authorizations alongside continuation decisions with IDs, known deadlines and confirmation commands. Recurring tasks can be listed before their next wait starts. Task queries and the console identify expired waits until the worker processes them while keeping their stored status `queued`.
 
 ### Added
 - Continuations (#209) expose the decision outcome, source and note in `decision`. Telegram sends now require Python 3. With `SOLAR_TELEGRAM_PRINT_MESSAGE_ID=1`, exit 80 identifies definite non-delivery. Unconfirmed answers use the workspace language.

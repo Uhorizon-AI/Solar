@@ -322,12 +322,12 @@ def pending() -> int:
     solar_state = _state()
     try:
         with solar_state.read_session() as store:
-            runs = [wait for wait in store.pending_run_authorizations() if wait["since"]]
+            runs = [wait for wait in store.run_authorization_waits() if not wait["expired"]]
             waits = store.continuation_pending()
     except solar_state.StateError as exc:
         raise Refused(str(exc)) from None
     if not runs and not waits:
-        print("No decision is pending.")
+        print("No pending actions.")
         return 0
     if runs:
         print(f"{len(runs)} run authorization(s) pending")
@@ -335,9 +335,10 @@ def pending() -> int:
         task = shlex.quote(run["task_id"])
         print(f"- {run['task_id']}  {approval_text._line(run['title'], 100)}  "
               f"[{solar_state.RUN_AUTHORIZATION_LABEL}]")
-        print(f"    since {run['since']}"
-              + (f"  authorize before {run['expires_at']}" if run["expires_at"] else ""))
-        print(f"    review with: solar approve task.authorize_run -- {task}")
+        if run["since"]:
+            print(f"    since {run['since']}"
+                  + (f"  authorize before {run['expires_at']}" if run["expires_at"] else ""))
+        print(f"    open confirmation: solar approve task.authorize_run -- {task}")
     if waits:
         print(f"{len(waits)} decision(s) pending (continuations, oldest first)")
     for wait in waits:
@@ -350,6 +351,7 @@ def pending() -> int:
             print("    question: " + approval_text._line(wait["question"], 300))
         print(f"    approve with: solar approve continuation.resolve -- {task} approve")
         print(f"    reject with:  solar approve continuation.resolve -- {task} reject")
+        print('    to add a comment, place --comment "..." before --')
     return 0
 
 

@@ -469,7 +469,7 @@ def console_tasks(store):
     # What the worker will refuse is read from the stored approval itself, so a queued
     # task shows it right after an upgrade, before any poll, and a rename does not hide it.
     unapproved = {row['id']: row['reason'] for row in store.tasks_unapproved()}
-    awaiting_authorization = {wait['task_id'] for wait in store.pending_run_authorizations()}
+    authorization_waits = {wait['task_id']: wait for wait in store.run_authorization_waits()}
     rows = store.conn.execute(
         "SELECT id, status, title, provider, origin_channel, created, updated, "
         "completed_at, recurring, parent_task_id, "
@@ -492,8 +492,8 @@ def console_tasks(store):
         item['duration_source'] = last.get('duration_source')
         if row['id'] in unapproved:
             item['approval_digest_mismatch'] = dict(reason=unapproved[row['id']])
-        if row['id'] in awaiting_authorization:
-            item.update(awaiting_approval=True, status_label=solar_state.RUN_AUTHORIZATION_LABEL)
+        if row['id'] in authorization_waits:
+            item.update(solar_state.run_authorization_status(authorization_waits[row['id']]))
         tasks.append(item)
         bucket = by_status.setdefault(item['status'], {'n': 0, 'recurring': 0})
         bucket['n'] += 1
@@ -578,7 +578,7 @@ def console_capacity(store, supervisor=None):
             continue
         by_kind[kind] = by_kind.get(kind, 0) + 1
         entry = dict(id=item['id'], title=titles.get(item['id']), reason=item['reason'], kind=kind)
-        if item['reason'] == 'awaiting_approval':
+        if item['reason'] in ('awaiting_approval', 'approval_wait_expired'):
             entry.update(since=item.get('since'), expires_at=item.get('expires_at'))
         waiting.append(entry)
     recovery = []

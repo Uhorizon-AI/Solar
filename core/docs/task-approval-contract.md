@@ -63,7 +63,10 @@ new wait) at one occurrence (a recurring task's `recurring_last_run`).
   the task detail and status views; reason, `since` and `expires_at` in the console's waiting list.
   `solar approve --pending` lists live run authorization waits and continuation decisions with task IDs,
   deadlines when set, and commands for reviewing each. Listing opens no confirmation and changes no state.
-  A later recurring occurrence appears once its wait has a start time.
+  A recurring task that can be authorized for a later occurrence is listed even before that
+  wait has a start time. Once the deadline passes, the CLI omits the expired wait and the
+  task query and console label it as expired until the worker processes it. The stored
+  task status and the worker's retirement rules are unchanged by these reads.
 - **Recorded once.** The first claim that finds the wait writes `awaiting_approval` to `audit` (task, digest,
   occurrence, approval, start, risk; never the instructions). Polling adds nothing.
 - **Same start everywhere.** The wait began at the approval (`approved_at`); the record keeps that start, so the views

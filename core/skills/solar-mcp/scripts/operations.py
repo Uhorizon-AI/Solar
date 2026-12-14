@@ -989,6 +989,7 @@ def _do_task_wait(arguments: dict) -> dict:
             try:
                 with solar_state.read_session(timeout=min(lock_step, budget())) as store:
                     task = _task(store, task_id)
+                    wait = store.run_authorization_wait(task_id) if task["status"] == "queued" else None
             except solar_state.StateBusy:
                 if not yield_to_transport():
                     return cancelled_result()
@@ -1016,11 +1017,14 @@ def _do_task_wait(arguments: dict) -> dict:
                         result=dict(results=shown.get("results", []),
                                     execution_log=shown.get("execution_log"),
                                     recorded=shown.get("recorded", False)))
-        if task["status"] == "queued" and solar_state.needs_run_authorization(task["frontmatter"]):
+        if wait:
+            next_step = ("The wait expired. The worker will retire it on a claim."
+                         if wait["expired"] else
+                         "The task waits for task.authorize_run; waiting longer cannot finish it. "
+                         "Authorize the run (native confirmation) and call task.wait again.")
             return dict(id=task_id, status="queued", row_version=task["row_version"],
-                        waited=False, elapsed_seconds=elapsed(), awaiting_approval=True,
-                        next="The task waits for task.authorize_run; waiting longer cannot finish it. "
-                             "Authorize the run (native confirmation) and call task.wait again.")
+                        waited=False, elapsed_seconds=elapsed(), next=next_step,
+                        **solar_state.run_authorization_status(wait))
         slice_seconds = max(0.0, min(poll, deadline - time.monotonic()))
         if slice_seconds <= 0.0:
             continue
