@@ -1267,6 +1267,25 @@ async function settled() {
     throw new Error("only the measured task renders tokens");
   }
 
+  const partialResumed = Object.assign({}, curated, {
+    task_timing: Object.assign({}, taskTiming, { runs: [
+      { started_at: "2026-10-24T10:00:00Z", duration_ms: 3000, start_event: 1 },
+      { started_at: "2026-10-24T10:01:00Z", duration_ms: 6000, start_event: 3 },
+    ] }),
+    token_usage: {
+      subtotals: [tokenGroup(3, 5)],
+      attempts: curated.token_usage.attempts.slice(0, 1),
+    },
+  });
+  page = boot(detailRoutes({ "/api/console/task-detail?task_id=err-1": { body: partialResumed } }));
+  await settled();
+  page.click({ "data-screen": "tareas" });
+  await settled();
+  view = page.els.health.innerHTML;
+  need(view, "Recorded timings", "resumed detail shows the two activations");
+  need(view, "Original measurement evidence", "measured activation remains in the technical trace");
+  lack(view, 'class="token-summary', "a subtotal with missing activations does not appear as a task total");
+
   const execData = { total: 3, by_status: { success: 3 },
     providers: [{ provider: "codex", n: 2, avg_duration_ms: 200000 }, { provider: "other", n: 1, avg_duration_ms: null }],
     channels: [{ channel: "async-task", n: 2, avg_duration_ms: 200000 }, { channel: "other", n: 1, avg_duration_ms: null }],

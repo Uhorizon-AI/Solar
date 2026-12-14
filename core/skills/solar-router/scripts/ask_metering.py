@@ -239,6 +239,7 @@ class StateObserver:
     """Per-invocation receiver; no mutable state on the provider singleton."""
     def __init__(self, state, task_id, token, router_id, provider, model=None, *, task_input=False):
         self.state, self.token = state, token
+        self.task_input = task_input
         self.started = False
         self.problem = None
         with state.session() as store:
@@ -251,8 +252,7 @@ class StateObserver:
             with self.state.session() as store:
                 store.token_attempt_launch(self.id, self.token, binary=binary, cli_version=version)
         except Exception as exc:
-            self.capture_problem('persistence_failed')
-            raise CaptureError('token_capture_persistence_failed') from exc
+            self._persistence_failed(exc)
 
     def __call__(self, position, observation):
         try:
@@ -261,16 +261,23 @@ class StateObserver:
         except (self.state.FormatError, ValueError):
             self.capture_problem('observation_rejected')
         except Exception as exc:
-            self.capture_problem('persistence_failed')
-            raise CaptureError('token_capture_persistence_failed') from exc
+            self._persistence_failed(exc)
+
+    def _persistence_failed(self, exc):
+        self.capture_problem('persistence_failed')
+        if self.task_input:
+            if isinstance(exc, self.state.StaleToken):
+                raise exc
+            return
+        raise CaptureError('token_capture_persistence_failed') from exc
 
     def capture_problem(self, code):
         self.problem = self.problem or code
 
-    def finish(self, status):
+    def finish(self, status, *, launch_unconfirmed=False):
         try:
             with self.state.session() as store:
-                store.token_attempt_finish(self.id, self.token, status if self.started else 'not_launched', self.problem)
+                store.token_attempt_finish(self.id, self.token, status if self.started or launch_unconfirmed else 'not_launched', self.problem)
         except Exception as exc:
             self.capture_problem('persistence_failed')
             raise CaptureError('token_capture_persistence_failed') from exc

@@ -303,3 +303,22 @@ def test_profile_outside_the_registry_never_opens_an_attempt(ready):
         assert store.task_claim_detail(task, 'worker')['claimed']
         with pytest.raises(st.ReviewInputsInvalid):
             store.token_attempt_start(task, token_of(store, task), 'r', 'codex')
+
+
+@pytest.mark.parametrize(("versions", "models", "expected"), [
+    (("1", "1"), ("model-a", "model-a"), {"input_tokens": 6, "output_tokens": 2}),
+    (("1", "1"), (None, None), {"input_tokens": 6, "output_tokens": 2}),
+    ((None, None), ("model-a", "model-a"), None),
+    (("1", "1"), ("model-a", None), None),
+])
+def test_task_input_totals_respect_cli_and_model_compatibility(versions, models, expected):
+    from token_usage import project, task_input_totals
+
+    attempts = []
+    for i, (version, model) in enumerate(zip(versions, models)):
+        event = observation(input_tokens=3, output_tokens=1)
+        event["model"] = model
+        attempts.append(dict(id=str(i), execution_id=str(i), provider="codex", cli_version=version,
+                             status="success", finished_at="finish", observations=[{"original": event}]))
+    timing = dict(ended_at="finish", runs=[{}, {}])
+    assert task_input_totals(project(attempts), timing, "Codex") == expected

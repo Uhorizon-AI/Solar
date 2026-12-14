@@ -665,3 +665,48 @@ def test_a_meter_that_cannot_persist_rejected_counters_keeps_the_client_failure(
     with pytest.raises(RuntimeError, match='no review text'):  # the client's failure, not the meter's
         PROVIDERS['claude'].run_review(manifest={}, expected='', profile='text_only_review_v1', observation_sink=meter)
     assert meter.problem == 'persistence_failed'
+
+
+@pytest.mark.parametrize("stale", [False, True])
+def test_task_input_observation_write_failure_preserves_answer_only_for_current_owner(
+        isolated_runtime, tmp_path, monkeypatch, stale):
+    import sqlite3
+    import router
+    import solar_state as st
+
+    with st.session() as store:
+        task = store.task_create([("title", "Report"), ("provider", "Codex"), ("notify_when", "delivery")],
+                                 "Prepare a report.", status="draft")
+        store.task_approve(task)
+        claim = store.task_claim_detail(task, "test-worker")
+        assert claim["claimed"]
+
+    stub = tmp_path / "meter-client"
+    events = [
+        {"type": "item.completed", "item": {"type": "agent_message", "text": "Report ready"}},
+        {"type": "turn.completed", "usage": {"input_tokens": 40, "output_tokens": 8}},
+    ]
+    stub.write_text("#!" + sys.executable + "\nimport json, sys\n"
+                    'if "--version" in sys.argv: print("fixture-1"); sys.exit()\n'
+                    "for event in " + repr(events) + ": print(json.dumps(event))\n")
+    stub.chmod(0o700)
+    monkeypatch.setattr(PROVIDERS["codex"], "resolve_binary", lambda _: str(stub))
+
+    def fail_observation(*args, **kwargs):
+        if stale:
+            raise st.StaleToken("fixture stale reservation")
+        raise sqlite3.OperationalError("fixture unavailable")
+
+    monkeypatch.setattr(st.Session, "token_observe", fail_observation)
+    payload = dict(request_id="input-meter-fixture", text="Prepare a report.", channel="async-task",
+                   mode="direct_only", provider="codex", task_input_run=dict(task_id=task, token=claim["token"]))
+    result = router.route(json.dumps(payload))
+    if stale:
+        assert result["status"] == "failed"
+    else:
+        assert result["status"] == "success", result
+        assert result["reply_text"] == "Report ready"
+        with st.session() as store:
+            usage = store.task_token_usage(task)
+        assert usage["attempts"][0]["reason"] == "persistence_failed"
+        assert not usage["subtotals"]

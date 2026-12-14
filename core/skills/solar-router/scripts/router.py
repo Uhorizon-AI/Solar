@@ -1235,14 +1235,17 @@ def _run_task_input_provider(provider, prompt, state_home, identity):
     adapter = PROVIDERS[provider]
     # Custom commands keep their output contract unless they explicitly opt into structured events.
     override = os.getenv(f"SOLAR_ROUTER_{provider.upper()}_CMD") or os.getenv(f"SOLAR_AI_{provider.upper()}_CMD")
-    if (provider not in solar_state.VERIFIED_PROFILES["ask_readonly_v1"]
-            or override and not all(flag in shlex.split(override) for flag in output_flags(provider))):
-        return run_strict_provider(provider, prompt, state_home)[0]
+    structured = provider in solar_state.VERIFIED_PROFILES["ask_readonly_v1"] and (
+        not override or all(flag in shlex.split(override) for flag in output_flags(provider)))
     observer = StateObserver(solar_state, identity["task_id"], identity["token"],
                              identity["router_id"], provider, task_input=True)
     outcome = "failed"
     try:
-        answer = adapter.run(prompt, state_home=state_home, observer=observer)
+        if structured:
+            answer = adapter.run(prompt, state_home=state_home, observer=observer)
+        else:
+            observer.capture_problem("unstructured_output")
+            answer = run_strict_provider(provider, prompt, state_home)[0]
         outcome = "success"
         return answer
     except (TimeoutError, subprocess.TimeoutExpired):
@@ -1250,7 +1253,7 @@ def _run_task_input_provider(provider, prompt, state_home, identity):
         raise
     finally:
         try:
-            observer.finish(outcome)
+            observer.finish(outcome, launch_unconfirmed=not structured)
         except Exception:
             # Final measurement failure must not discard a completed answer.
             pass
@@ -1267,7 +1270,8 @@ def run_with_fallback(prompt: str, state_home: Optional[str] = None, *, task_inp
                 return _run_task_input_provider(name, prompt, state_home, task_input_run), name
             output = PROVIDERS[name].run(prompt, state_home=state_home) if state_home else PROVIDERS[name].run(prompt)
             return output, name
-        except (CaptureError, solar_state.StaleToken, solar_state.ReviewInputsInvalid):
+        except (CaptureError, solar_state.StaleToken, solar_state.ReviewInputsInvalid,
+                solar_state.ContinuationInvariantBroken):
             raise
         except StateHomeError as exc:
             if exc.code != "state_home_unsupported_provider":

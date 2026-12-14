@@ -126,7 +126,10 @@ counts = dict(input_tokens=40, output_tokens=8) if marker not in prompt else dic
 print(json.dumps(dict(type="turn.completed", model="codex-fixture", usage=counts)))
 """)
     monkeypatch.setenv("SOLAR_ROUTER_CODEX_CMD", shlex.join([sys.executable, str(provider), "--json"]))
-    monkeypatch.setenv("SOLAR_ROUTER_PROVIDER_PRIORITY", "codex")
+    unavailable = bin_dir / "plain_provider.py"
+    unavailable.write_text("raise SystemExit(1)\n")
+    monkeypatch.setenv("SOLAR_ROUTER_CLAUDE_CMD", shlex.join([sys.executable, str(unavailable)]))
+    monkeypatch.setenv("SOLAR_ROUTER_PROVIDER_PRIORITY", "claude,codex")
     monkeypatch.setenv("SOLAR_AI_ROUTER_PYTHON", sys.executable)
 
     routed = []
@@ -162,10 +165,11 @@ print(json.dumps(dict(type="turn.completed", model="codex-fixture", usage=counts
             server.server_close()
 
 
-def make_task(rig, *, consent=None, instructions="Prepara un informe."):
+def make_task(rig, *, consent=None, instructions="Prepara un informe.", provider="codex"):
     with rig.state.session() as store:
         task_id = store.task_create([
-            ("title", '"Prepara un informe"'), ("agent", "report-agent"), ("provider", "codex"),
+            ("title", '"Prepara un informe"'), ("agent", "report-agent"),
+            *([("provider", provider)] if provider is not None else []),
             ("notify_when", "delivery"), ("origin_chat_id", '"456"'),
             ("object", '"Fictional report"'), ("scope", '"Synthetic data only"'), ("effect", '"Prepare a draft"'),
         ], instructions, status="draft")
@@ -197,7 +201,7 @@ def reply(rig, question, text, message_id="1001", **over):
 
 
 def test_a_direct_answer_resumes_and_delivers_the_report_once(rig):
-    task = make_task(rig)
+    task = make_task(rig, provider="Codex")
     question = wait_question(rig, task)
     assert QUESTION in question["text"]
     assert question["chat_id"] == "456"
@@ -232,6 +236,25 @@ def test_a_direct_answer_resumes_and_delivers_the_report_once(rig):
         assert detail["task_input_tokens"] == dict(input_tokens=104, output_tokens=19)
         assert len(detail["task_timing"]["runs"]) == 2
         assert len(detail["task_timing"]["waits"]) == 1
+
+
+def test_unstructured_fallback_does_not_report_a_partial_token_total(rig):
+    import runtime_views
+
+    task = make_task(rig, provider=None)
+    question = wait_question(rig, task)
+    assert reply(rig, question, ANSWER)["decision"]["kind"] == "continuation_input_accepted"
+    messages = poll(rig.sends, lambda rows: len(rows) == 2)
+    assert messages[-1]["text"] == REPORT
+    poll(lambda: status(rig, task), lambda value: value == "completed")
+    with rig.state.session() as store:
+        detail = runtime_views.console_task_detail(store, task)
+    usage = detail["token_usage"]
+    plain = [a for a in usage["attempts"] if a["provider"] == "claude"]
+    assert len(plain) == 1
+    assert plain[0]["reason"] == "unstructured_output"
+    assert sum(a["coverage"] == "available" for a in usage["attempts"]) == 2
+    assert detail["task_input_tokens"] is None
 
 
 def test_an_insufficient_reply_asks_again_and_old_thread_cannot_resume(rig):

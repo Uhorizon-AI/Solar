@@ -57,6 +57,7 @@
       usage_reason_observation_rejected: "Measurement exceeded validation limits",
       usage_reason_event_too_large: "An intermediate event exceeded capture limits",
       usage_reason_persistence_failed: "Measurement could not be saved",
+      usage_reason_unstructured_output: "Provider used plain output",
       usage_reason_malformed_event: "An invalid measurement event was received",
       usage_reason_unknown_event_shape: "An unrecognized measurement event was received",
       usage_reason_cli_timeout: "CLI execution timed out",
@@ -268,6 +269,7 @@
       usage_reason_observation_rejected: "La medición superó los límites de validación",
       usage_reason_event_too_large: "Un evento intermedio superó los límites de captura",
       usage_reason_persistence_failed: "No se pudo guardar la medición",
+      usage_reason_unstructured_output: "El proveedor usó una salida sin estructura",
       usage_reason_malformed_event: "Se recibió un evento de medición inválido",
       usage_reason_unknown_event_shape: "Se recibió un evento de medición no reconocido",
       usage_reason_cli_timeout: "El CLI agotó el tiempo de ejecución",
@@ -1253,7 +1255,7 @@
       '</ul></details></section>';
   }
 
-  function taskTokenUsage(usage, total) {
+  function taskTokenUsage(usage, total, timing) {
     usage = asObject(usage);
     var attempts = usage.attempts || [];
     if (!attempts.length) return "";
@@ -1267,7 +1269,7 @@
           esc(value == null ? t("usage_not_available") : String(value)) + '</dd>';
       }).join("") + '</dl>';
     }
-    html += (total ? taskInputTokens(total) : tokenGroups(usage.subtotals, false)) + '<details class="token-technical"><summary>' + esc(t("usage_technical")) + '</summary>';
+    html += (total ? taskInputTokens(total) : timing ? "" : tokenGroups(usage.subtotals, false)) + '<details class="token-technical"><summary>' + esc(t("usage_technical")) + '</summary>';
     html += '<p class="note">' + esc(t("usage_native")) + '</p><dl class="kv wide">';
     metrics.forEach(function (key) {
       var c = asObject(asObject(usage.coverage)[key]);
@@ -1355,7 +1357,7 @@
     else if (!contextFields) message = '<p class="note">' + esc(t(unshown ? "tc_context_shape_note" : (fields.length ? "tc_no_recorded_checkpoint" : "tc_no_recorded_context_execution_state_and"))) + '</p>';
     return heading + message + (fields.length ? '<dl class="kv wide">' + fields.join("") + '</dl>' : '') +
       '<p class="note">' + esc(t("tc_reading_this_record_does_not_verify_an_e")) + '</p>' +
-      fullRecord(task) + '</section>' + taskTiming(data.task_timing, false) + taskTokenUsage(data.token_usage, data.task_input_tokens);
+      fullRecord(task) + '</section>' + taskTiming(data.task_timing, false) + taskTokenUsage(data.token_usage, data.task_input_tokens, data.task_timing);
   }
 
   function fullRecord(task) {

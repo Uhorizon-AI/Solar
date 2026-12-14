@@ -147,11 +147,17 @@ def task_input_totals(usage, timing, provider):
     count = len(timing["runs"])
     attempts = usage['attempts']
     providers = {g["provider"] for g in groups}
+    versions = {g["cli_version"] for g in groups}
+    models = {g["model"] for g in groups}
+    provider = (provider or "").strip().lower()
+    mixed_model_usage = any(
+        o["original"].get("model_usage_keys_dropped") or len(o["original"].get("model_usage") or {}) > 1
+        for a in attempts for o in a["observations"] if o["original"].get("terminal")
+    )
     if (len(attempts) != count
             or len({a["execution_id"] for a in attempts if a["coverage"] == "available"}) != count
             or len(providers) != 1 or (provider and provider not in providers)
-            or len({g["cli_version"] for g in groups}) != 1
-            or len({g["model"] for g in groups if g["model"]}) > 1):
+            or len(versions) != 1 or None in versions or len(models) != 1 or mixed_model_usage):
         return None
     return {
         name: sum(g["metrics"][name]["subtotal"] or 0 for g in groups)

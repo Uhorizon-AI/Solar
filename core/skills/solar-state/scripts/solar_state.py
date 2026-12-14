@@ -3830,7 +3830,8 @@ class Session(_ContinuationMixin):
             "SELECT provider FROM task_input_questions WHERE task_id = ? AND approval_version = ? "
             "AND answer IS NOT NULL ORDER BY id DESC LIMIT 1",
             (task_id, _field(pairs, "approved_row_version"))).fetchone()
-        return previous["provider"] if previous is not None else snapshot["fields"]["provider"]
+        provider = previous["provider"] if previous is not None else snapshot["fields"]["provider"]
+        return (provider or "").strip().lower() or None
 
     def task_input_pause(self, task_id: str, *, token: str, provider: str, chat_id: str,
                          question: str, checkpoint: str) -> Optional[int]:
@@ -5600,7 +5601,7 @@ class Session(_ContinuationMixin):
         with _transaction(self.conn) as conn:
             if task_input:
                 expected = self._task_input_measurement_provider(conn, task_id, token)
-                if provider not in VERIFIED_PROFILES["ask_readonly_v1"] or expected and expected != provider:
+                if provider not in NATIVE_WRITING_PROVIDERS | {"ollama"} or (expected and expected != provider):
                     raise ReviewInputsInvalid("task_input_measurement_invalid")
             else:
                 snap = _execution_snapshot(conn, task_id, token)
