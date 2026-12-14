@@ -2965,6 +2965,7 @@ CONTINUATION_QUESTION_MAX = 1000
 # What a person writes back is kept whole or refused, never cut: a restriction in the tail of a comment
 # must not vanish from what the planet reads. Bounded so the read surface stays small.
 CONTINUATION_COMMENT_MAX = 2000
+_TELEGRAM_MESSAGE_REF = re.compile(r"[1-9][0-9]*")
 CONTINUATION_COMMENTS_MAX = 50
 _CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f]")
 
@@ -3816,7 +3817,8 @@ class Session(_ContinuationMixin):
                     or not _task_input_enabled(pairs) or approval_state(pairs, task["body"]) is not None
                     or self.cancellation_requested(task_id)):
                 return dict(result="closed", task_id=task_id)
-            if not reply_ref or not text.strip() or len(text) > CONTINUATION_COMMENT_MAX:
+            if (not _TELEGRAM_MESSAGE_REF.fullmatch(reply_ref or "")
+                    or not text.strip() or len(text) > CONTINUATION_COMMENT_MAX):
                 return dict(result="invalid", task_id=task_id)
             conn.execute("UPDATE task_input_questions SET answer = ?, reply_ref = ?, answered_at = ? WHERE id = ?",
                          (text, reply_ref, _now(), question["id"]))

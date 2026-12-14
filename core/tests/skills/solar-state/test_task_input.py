@@ -87,3 +87,16 @@ def test_a_blank_or_wrong_chat_reply_leaves_the_question_open(store):
     assert store.task_input_answer("4242", "900", "901", " \n ") == dict(result="invalid", task_id=task)
     assert store.task_input_wait(task)["state"] == "waiting"
     assert store.task_input_answer("4242", "900", "902", "October") == dict(result="accepted", task_id=task)
+
+
+@pytest.mark.parametrize("reply_ref", ["", " ", "0", "0901", "-901", "abc", "١٢"])
+def test_a_noncanonical_reply_id_cannot_unblock_a_task(store, reply_ref):
+    task, token = active_task(store)
+    store.task_input_link(pause(store, task, token), "900")
+    digest = store.task_field(task, "approved_digest")
+    assert store.task_input_answer("4242", "900", reply_ref, "October") == dict(result="invalid", task_id=task)
+    assert store.task_input_wait(task)["state"] == "waiting"
+    assert store.task_claim_detail(task, "test-worker") == dict(claimed=False, reason="awaiting_task_input")
+    assert store.task_field(task, "approved_digest") == digest
+    assert store.task_field(task, "run_authorized_digest") is None
+    assert store.task_input_answer("4242", "900", "901", "October") == dict(result="accepted", task_id=task)

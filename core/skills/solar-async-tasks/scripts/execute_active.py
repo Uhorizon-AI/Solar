@@ -940,6 +940,8 @@ def mark_task_error(
 
 
 TASK_INPUT_WAITING_EXIT = 21
+# Recognize malformed attempts separately from the exact declaration grammar.
+TASK_INPUT_MARKER = re.compile(r"<\s*/?\s*task_input(?![\w:.-])", re.IGNORECASE)
 TASK_INPUT_REPLY = re.compile(r"<task_input>\s*(.*?)\s*</task_input>", re.DOTALL)
 
 
@@ -1339,7 +1341,8 @@ def main() -> int:
         if input_context and declaration == "<task_cancelled/>":
             _acknowledge(task_id)
             return 130
-        if "<task_input>" in declaration or "</task_input>" in declaration:
+        # A delivery may quote protocol tags as ordinary content.
+        if TASK_INPUT_MARKER.search(RE_DELIVERY.sub(" ", declaration)):
             try:
                 return pause_for_task_input(task_id, title, provider_used, input_context, declaration)
             except (ValueError, RuntimeError, solar_state.TransitionRefused) as exc:

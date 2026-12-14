@@ -81,6 +81,16 @@ if marker not in prompt:
     output = "<task_input>" + json.dumps(dict(question={QUESTION!r}, checkpoint=checkpoint)) + "</task_input>"
     if "Simulate prefaced question." in prompt:
         output = "Before I begin: " + output
+    elif "Simulate self-closing question." in prompt:
+        output = "<task_input />"
+    elif "Simulate uppercase question." in prompt:
+        output = "<TASK_INPUT>{{}}</TASK_INPUT>"
+    elif "Simulate invalid tag delimiter." in prompt:
+        output = "<task_input?>"
+    elif "Simulate mixed question and delivery." in prompt:
+        output += "<delivery>This is not a completed result.</delivery>"
+    elif "Simulate quoted question tag." in prompt:
+        output = "<delivery>El marcador literal es <task_input />.</delivery>"
 else:
     data, _ = json.JSONDecoder().raw_decode(prompt.rsplit(marker, 1)[1])
     assert data["checkpoint"] == checkpoint
@@ -186,6 +196,9 @@ def test_a_direct_answer_resumes_and_delivers_the_report_once(rig):
     with rig.state.session() as store:
         assert store.task_claim_detail(task, "manual") == dict(claimed=False, reason="awaiting_task_input")
     assert reply(rig, question, "sin hilo", message_id="1000", reply_to_message_id="")["reply_text"] == "ordinary route"
+    invalid = reply(rig, question, ANSWER, message_id="0")
+    assert invalid["decision"] == {"kind": "continuation_input_invalid", "task_id": task}
+    assert status(rig, task) == "queued"
     first = reply(rig, question, ANSWER)
     assert first["decision"] == {"kind": "continuation_input_accepted", "task_id": task}
     assert reply(rig, question, ANSWER)["reply_text"] == first["reply_text"]  # n8n request retry
@@ -252,7 +265,10 @@ def test_revision_is_delivered_as_two_recommendations_without_the_annex(rig):
     assert messages[-1]["text"] == REVISION
 
 
-@pytest.mark.parametrize("scenario", ["prefaced question", "blank checkpoint"])
+@pytest.mark.parametrize("scenario", [
+    "prefaced question", "blank checkpoint", "self-closing question", "uppercase question",
+    "invalid tag delimiter", "mixed question and delivery",
+])
 def test_a_malformed_question_cannot_complete_or_send(rig, scenario):
     task = make_task(rig, instructions=f"Prepara un informe. Simulate {scenario}.")
     poll(lambda: status(rig, task), lambda value: value == "error")
@@ -260,3 +276,12 @@ def test_a_malformed_question_cannot_complete_or_send(rig, scenario):
         assert store.task_field(task, "failure_code") == "task_input_unavailable"
         assert store.task_input_wait(task) is None
     assert rig.sends() == []
+
+
+def test_a_delivery_can_quote_the_question_tag(rig):
+    task = make_task(rig, instructions="Prepara un informe. Simulate quoted question tag.")
+    messages = poll(rig.sends)
+    assert messages[-1]["text"] == "El marcador literal es <task_input />."
+    poll(lambda: status(rig, task), lambda value: value == "completed")
+    with rig.state.session() as store:
+        assert store.task_input_wait(task) is None
