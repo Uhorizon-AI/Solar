@@ -673,6 +673,7 @@ def test_the_migration_is_additive_backed_up_and_refused_by_prior_code(ready, wo
     with solar_state.session(ready, auto_backup=False) as opened:
         made = prepare(opened)
         before = [tuple(r) for r in opened.conn.execute("SELECT id, row_version, frontmatter FROM tasks")]
+        opened.conn.execute("DROP TABLE task_input_questions")
         opened.conn.execute("DROP TABLE continuation_messages")
         opened.conn.execute("DROP TABLE continuation_receipts")
         opened.conn.execute("DROP TABLE continuations")
@@ -682,7 +683,7 @@ def test_the_migration_is_additive_backed_up_and_refused_by_prior_code(ready, wo
             pass
     with solar_state.cutover(ready) as cut:
         result = cut.upgrade_schema()
-    assert result["from_version"] == 9 and result["to_version"] == solar_state.SCHEMA_VERSION == 12 and result["backup"]
+    assert result["from_version"] == 9 and result["to_version"] == solar_state.SCHEMA_VERSION == 13 and result["backup"]
     with solar_state.session(ready, auto_backup=False) as opened:
         assert [tuple(r) for r in opened.conn.execute("SELECT id, row_version, frontmatter FROM tasks")] == before
         assert opened.conn.execute("SELECT COUNT(*) FROM continuations").fetchone()[0] == 0
@@ -693,7 +694,7 @@ def test_code_that_speaks_the_previous_schema_cannot_open_a_migrated_runtime(rea
     with solar_state.session(ready, auto_backup=False) as opened:
         approved(opened)
     monkeypatch.setattr(solar_state, "SCHEMA_VERSION", 10)
-    with pytest.raises(solar_state.StateUnavailable, match="v12, this code speaks v10"):
+    with pytest.raises(solar_state.StateUnavailable, match="v13, this code speaks v10"):
         with solar_state.session(ready):
             pass
     with solar_state.cutover(ready) as cut:
@@ -834,10 +835,10 @@ for opener in (old.session, old.read_session):
         with opener(sys.argv[2]) as store:
             store.task_claim_detail(sys.argv[3], 'old-worker')
     except old.StateUnavailable as exc:
-        assert 'v12' in str(exc) and 'v9' in str(exc), str(exc)
+        assert 'v13' in str(exc) and 'v9' in str(exc), str(exc)
     else:
         raise AssertionError('Prior code opened or claimed a continuation')
-print('Prior v9 write/read entry points refuse v12 before claim')
+print('Prior v9 write/read entry points refuse v13 before claim')
 """
     env = dict(os.environ, PYTHONPATH=str(Path(solar_state.solar_runtime.__file__).parent))
     result = subprocess.run([sys.executable, "-c", script, str(old_module), str(ready), made["task_id"]],
@@ -1003,6 +1004,7 @@ def test_a_runtime_already_at_the_first_continuation_schema_upgrades_in_place(re
     """The first version of this change was installed once at v10: v12 adds to it, rewriting nothing."""
     with solar_state.session(ready, auto_backup=False) as opened:
         made = approved(opened)
+        opened.conn.execute("DROP TABLE task_input_questions")
         opened.conn.execute("DROP TABLE continuation_messages")
         opened.conn.execute("DROP INDEX IF EXISTS continuation_messages_ref")
         opened.conn.execute("ALTER TABLE continuations DROP COLUMN question")
@@ -1013,7 +1015,7 @@ def test_a_runtime_already_at_the_first_continuation_schema_upgrades_in_place(re
             pass
     with solar_state.cutover(ready) as cut:
         result = cut.upgrade_schema()
-    assert result["from_version"] == 10 and result["to_version"] == 12 and result["backup"]
+    assert result["from_version"] == 10 and result["to_version"] == 13 and result["backup"]
     with solar_state.session(ready, auto_backup=False) as opened:
         assert [tuple(r) for r in opened.conn.execute("SELECT * FROM continuation_receipts")] == receipts
         assert opened.continuation_view(made["task_id"])["question"] is None

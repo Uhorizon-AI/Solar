@@ -152,6 +152,8 @@ Use `## Result` in the task file when:
 
 Do not append `## Result` when the task writes a dedicated artifact such as a plan, report, message draft, or recurring run output. In that case, the artifact is the result.
 
+An ordinary one-off task with Telegram delivery enabled can ask for missing information, wait for a direct reply, and resume through the supervisor. For the worker protocol and its scope, see [Task input waits](../../docs/continuation-contract.md#task-input-waits).
+
 `## Result` is never what the origin chat receives. A gateway parent ends its reply with a `<delivery>` block, the worker copies it into the task body as `## Delivery`, and the notification sends that section — see `references/runtime-operations.md`. `## Result` stays the full account, for the parent reading its children.
 
 Read a task with `solar_search` (`scope=tasks`). The status is a column. Do not search `async-tasks/` for a markdown file.

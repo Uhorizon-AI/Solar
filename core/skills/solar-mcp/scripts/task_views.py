@@ -328,6 +328,7 @@ def view_task(task_id: str, view: str = "detail", section: str = "",
                 result["receipt"] = store.continuation_receipt(task["id"], decision_key)
             return result
         waiting_on = store.continuation_view(task["id"]) if view in ("detail", "status") else None
+        input_wait = store.task_input_wait(task["id"]) if view in ("detail", "status") else None
         events = [dict(ts=r["ts"], from_status=r["from_status"], to_status=r["to_status"],
                        actor=r["actor"])
                   for r in store.conn.execute(
@@ -367,6 +368,8 @@ def view_task(task_id: str, view: str = "detail", section: str = "",
             detail["continuity_checkpoint"] = checkpoint
         if waiting_on is not None:
             detail["continuation"] = waiting_on
+        if input_wait is not None:
+            detail["input_wait"] = input_wait
         return detail
     if view == "instructions":
         text = _without_sections(body, _RUNTIME_SECTIONS)
@@ -390,6 +393,7 @@ def view_task(task_id: str, view: str = "detail", section: str = "",
         return dict(base, risk=solar_state.run_risk(task["frontmatter"]),
                     claimed_by=values.get("claimed_by"), claimed_at=values.get("claimed_at"),
                     **({"continuation": waiting_on} if waiting_on is not None else {}),
+                    **({"input_wait": input_wait} if input_wait is not None else {}),
                     cancellation_requested=cancel_requested,
                     blocked_by_task_ids=values.get("blocked_by_task_ids"),
                     subtask_ids=values.get("subtask_ids"),
