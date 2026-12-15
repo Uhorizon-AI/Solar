@@ -1280,6 +1280,18 @@ async function settled() {
   need(view, 'title="Última ejecución: 49 s\nEjecución: 16 s\nEspera: 32 s">49 s</div>', "breakdown is localized");
   need(view, 'title="Última ejecución: 2 min 28 s">2 min 28 s</div>', "one-line tooltip is localized");
 
+  page = await open(fixture([
+    mk("cancelled-without-wait", "cancelled", {
+      task_timing: { elapsed_ms: 28000, active_ms: 28000, waiting_ms: 0, other_ms: 0, has_wait: false },
+      task_input_tokens: { input_tokens: 40, output_tokens: 8 },
+    }),
+  ]));
+  page.click({ "data-filter": "all" });
+  view = page.els.health.innerHTML;
+  need(view, 'class="task-run-duration" title="Last run: 28 s">28 s</div>',
+    "a cancellation without an information wait shows the elapsed time alone");
+  need(view, "40 → 8", "a cancelled task can show reported consumption");
+
   const partialResumed = Object.assign({}, curated, {
     task_timing: Object.assign({}, taskTiming, { runs: [
       { started_at: "2026-10-24T10:00:00Z", duration_ms: 3000, start_event: 1 },

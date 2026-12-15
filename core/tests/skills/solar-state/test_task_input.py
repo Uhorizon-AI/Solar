@@ -136,3 +136,27 @@ def test_timing_separates_active_human_wait_and_dispatch_delay(store, monkeypatc
     assert all(r["start_event"] < r["end_event"] for r in timing["runs"])
     assert timing["waits"][0]["answered_at"] == "2026-12-15T01:00:20Z"
     assert store.task_token_usage(task)["attempts"] == []
+
+
+@pytest.mark.parametrize("wait", [False, True])
+def test_lifecycle_clock_stops_at_confirmed_cancellation(store, monkeypatch, wait):
+    seconds = 0
+    monkeypatch.setattr(solar_state, "_now", lambda: f"2026-12-15T01:00:{seconds:02d}Z")
+    task, token = active_task(store)
+    if wait:
+        seconds = 3
+        store.task_input_link(pause(store, task, token), "900")
+    seconds = 20
+    store.task_cancel(task)
+    if not wait:
+        assert store.task_status(task) == "active"
+        assert store.task_input_timing(task)["ended_at"] is None
+        seconds = 28
+        assert store.task_complete(task, cancelled=True, token=token) == "cancelled"
+
+    stopped = seconds
+    seconds = 40
+    timing = store.task_input_timing(task)
+    assert timing["ended_at"] == f"2026-12-15T01:00:{stopped:02d}Z"
+    assert timing["elapsed_ms"] == stopped * 1000
+    assert (timing["active_ms"], timing["waiting_ms"]) == ((3000, 17000) if wait else (28000, 0))

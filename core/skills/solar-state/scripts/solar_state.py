@@ -3776,7 +3776,15 @@ class Session(_ContinuationMixin):
             "SELECT id, asked_at, answered_at, closed_at FROM task_input_questions "
             "WHERE task_id = ? ORDER BY id", (task_id,)).fetchall()
         if not waits:
-            return None
+            row = self.conn.execute("SELECT frontmatter FROM tasks WHERE id = ?", (task_id,)).fetchone()
+            if row is None:
+                return None
+            try:
+                eligible = _task_input_enabled(json.loads(row["frontmatter"]))
+            except (TypeError, ValueError, AttributeError):
+                return None
+            if not eligible:
+                return None
         clock = _now()
 
         def elapsed(start, end):

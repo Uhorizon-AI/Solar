@@ -146,26 +146,31 @@ def project(attempts):
 
 
 def task_input_totals(usage, timing, provider):
-    """Report a task total only with compatible coverage of every active interval."""
-    groups = usage['subtotals']
-    if not groups or timing["ended_at"] is None:
+    """Sum reported task consumption independently of whether a reply was accepted."""
+    attempts = usage["attempts"]
+    if not attempts or timing["ended_at"] is None:
         return None
-    count = len(timing["runs"])
-    attempts = usage['attempts']
-    providers = {g["provider"] for g in groups}
-    versions = {g["cli_version"] for g in groups}
-    models = {g["model"] for g in groups}
+    if len({a["execution_id"] for a in attempts}) != len(timing["runs"]):
+        return None
+    providers = {a["provider"] for a in attempts}
+    versions = {a["cli_version"] for a in attempts}
+    models = {a["model"] for a in attempts}
     provider = (provider or "").strip().lower()
-    ambiguous_model = any(
-        _ambiguous_terminal_model(record["original"])
-        for attempt in attempts for record in attempt["observations"] if record["original"].get("terminal")
-    )
-    if (len(attempts) != count
-            or len({a["execution_id"] for a in attempts if a["coverage"] == "available"}) != count
-            or len(providers) != 1 or (provider and provider not in providers)
-            or len(versions) != 1 or None in versions or len(models) != 1 or ambiguous_model):
+    if (len(providers) != 1 or (provider and provider not in providers)
+            or len(versions) != 1 or None in versions or len(models) != 1):
         return None
-    counters = ("input_tokens", "output_tokens")
-    if any(sum(g["metrics"][name]["available"] for g in groups) != count for name in counters):
-        return None
-    return {name: sum(g["metrics"][name]["subtotal"] or 0 for g in groups) for name in counters}
+
+    total = {"input_tokens": 0, "output_tokens": 0}
+    for attempt in attempts:
+        finals = [record["original"] for record in attempt["observations"] if record["original"].get("terminal")]
+        if attempt.get("capture_error") or len(finals) != 1 or _ambiguous_terminal_model(finals[0]):
+            return None
+        raw = finals[0].get("usage")
+        if not isinstance(raw, dict):
+            return None
+        counts = metrics(raw)
+        for key in total:
+            if counts[key] is None:
+                return None
+            total[key] += counts[key]
+    return total

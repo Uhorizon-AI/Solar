@@ -479,7 +479,7 @@ def console_tasks(store):
     authorization_waits = {wait['task_id']: wait for wait in store.run_authorization_waits()}
     rows = store.conn.execute(
         "SELECT id, status, title, provider, origin_channel, created, updated, "
-        "completed_at, recurring, parent_task_id, "
+        "completed_at, recurring, parent_task_id, notify_when, "
         "CASE WHEN json_valid(tasks.frontmatter) THEN "
         " (SELECT json_extract(j.value, '$[1]') FROM json_each(tasks.frontmatter) AS j "
         "  WHERE json_extract(j.value, '$[0]') = 'revises_task_id') END AS revises "
@@ -498,10 +498,13 @@ def console_tasks(store):
         last = last_runs.get(row['id'], {})
         item['duration_ms'] = last.get('duration_ms')
         item['duration_source'] = last.get('duration_source')
-        if row['id'] in input_tasks:
+        has_lifecycle = row['notify_when'] and not row['recurring'] and row['status'] in (
+            'active', 'completed', 'error', 'cancelled', 'archived')
+        if row['id'] in input_tasks or has_lifecycle:
             timing = store.task_input_timing(row['id'])
             if timing is not None:
                 item['task_timing'] = {key: timing[key] for key in ('elapsed_ms', 'active_ms', 'waiting_ms', 'other_ms')}
+                item['task_timing']['has_wait'] = bool(timing['waits'])
                 item['task_input_tokens'] = token_usage.task_input_totals(usage, timing, row['provider']) if usage else None
         if row['id'] in unapproved:
             item['approval_digest_mismatch'] = dict(reason=unapproved[row['id']])

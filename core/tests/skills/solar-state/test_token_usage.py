@@ -327,7 +327,7 @@ def test_task_input_totals_respect_cli_and_model_compatibility(versions, models,
     assert task_input_totals(project(attempts), timing, "Codex") == expected
 
 
-@pytest.mark.parametrize("case", ["missing_input", "missing_output", "open", "missing_attempt", "failed_attempt"])
+@pytest.mark.parametrize("case", ["missing_input", "missing_output", "open", "missing_attempt", "missing_terminal", "capture_error"])
 def test_task_input_totals_require_both_counters_in_every_finished_activation(case):
     from token_usage import project, task_input_totals
 
@@ -338,10 +338,33 @@ def test_task_input_totals_require_both_counters_in_every_finished_activation(ca
         dict(id="1", execution_id="1", provider="codex", cli_version="1",
              status="success", finished_at="a", observations=[{"original": observation(input_tokens=2, output_tokens=1)}]),
         dict(id="2", execution_id="2", provider="codex", cli_version="1",
-             status="failed" if case == "failed_attempt" else "success",
-             finished_at="b", observations=[{"original": observation(**counts)}]),
+             status="success", finished_at="b", capture_error="persistence_failed" if case == "capture_error" else None,
+             observations=[] if case == "missing_terminal" else [{"original": observation(**counts)}]),
     ]
     if case == "missing_attempt":
         attempts.pop()
     timing = dict(ended_at=None if case == "open" else "b", runs=[{}, {}])
     assert task_input_totals(project(attempts), timing, "codex") is None
+
+
+@pytest.mark.parametrize(("status", "event_type", "finished_at"), [
+    ("failed", "turn.completed", "b"),
+    ("failed", "turn.failed", "b"),
+    ("running", "turn.completed", None),
+])
+def test_task_total_includes_reported_consumption_when_no_answer_was_accepted(status, event_type, finished_at):
+    from token_usage import project, task_input_totals
+
+    event = observation(input_tokens=8, output_tokens=3)
+    event.update(event_type=event_type, successful=event_type == "turn.completed")
+    attempts = [
+        dict(id="1", execution_id="1", provider="codex", cli_version="1",
+             status="success", finished_at="a", observations=[{"original": observation(input_tokens=2, output_tokens=1)}]),
+        dict(id="2", execution_id="2", provider="codex", cli_version="1",
+             status=status, finished_at=finished_at, observations=[{"original": event}]),
+    ]
+    usage = project(attempts)
+    assert usage["attempts"][1]["coverage"] == "partial"
+    assert task_input_totals(usage, dict(ended_at="c", runs=[{}, {}]), "codex") == {
+        "input_tokens": 10, "output_tokens": 4,
+    }

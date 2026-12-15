@@ -674,6 +674,7 @@ def test_a_meter_that_cannot_persist_rejected_counters_keeps_the_client_failure(
     ("prior_unrecorded", False, True), ("prior_unfinished", False, True),
     ("cancel_before_launch", True, False), ("cancel_before_accept", True, False),
     ("cancel_recorded_before_accept", True, False), ("cancel_during_finish", True, False),
+    ("cancel_after_finish", True, False),
 ])
 def test_task_input_capture_failure_preserves_answer_only_for_current_owner(
         isolated_runtime, tmp_path, monkeypatch, stage, stale, priority):
@@ -758,12 +759,16 @@ def test_task_input_capture_failure_preserves_answer_only_for_current_owner(
                 return answer
 
             monkeypatch.setattr(PROVIDERS["codex"], "run", cancel_after_run)
-        elif stage == "cancel_during_finish":
+        elif stage in {"cancel_during_finish", "cancel_after_finish"}:
             original_finish = st.Session.token_attempt_finish
 
             def cancel_at_finish(self, *args, **kwargs):
-                cancel()
-                return original_finish(self, *args, **kwargs)
+                if stage == "cancel_during_finish":
+                    cancel()
+                finished = original_finish(self, *args, **kwargs)
+                if stage == "cancel_after_finish":
+                    cancel()
+                return finished
 
             monkeypatch.setattr(st.Session, "token_attempt_finish", cancel_at_finish)
     else:
@@ -783,14 +788,18 @@ def test_task_input_capture_failure_preserves_answer_only_for_current_owner(
             with st.read_session() as store:
                 assert store.cancellation_requested(task)
                 usage = store.task_token_usage(task)
-            assert not usage["subtotals"]
             if stage in {"cancel_before_launch", "cancel_before_accept"}:
                 assert not usage["attempts"]
             else:
+                from runtime_views import console_task_detail
+
                 attempt, = usage["attempts"]
-                assert attempt["status"] == "failed"
+                assert attempt["status"] == ("success" if stage == "cancel_after_finish" else "failed")
                 assert attempt["finished_at"]
-                assert attempt["metrics"]["input_tokens"] is None
+                with st.session() as store:
+                    assert store.task_complete(task, cancelled=True, token=claim["token"]) == "cancelled"
+                    detail = console_task_detail(store, task)
+                assert detail["task_input_tokens"] == dict(input_tokens=40, output_tokens=8)
     else:
         assert result["status"] == "success", result
         assert result["provider_used"] == "codex"

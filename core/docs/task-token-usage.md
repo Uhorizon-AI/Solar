@@ -144,10 +144,11 @@ breakdown uses its existing unknown-channel identity `other`. Both place this ro
 last and include every end event once in their counts, including reconciled events;
 reconciled durations remain excluded from averages. No missing provider is inferred.
 
-For a task that requested information, the console and MCP usage view show total
-elapsed time from the first activation, active execution time across activations,
-and time waiting for the person, from question creation to the accepted answer
-or closure. The task list shows only total elapsed time, with a Last run tooltip that also lists execution and reply
+For a one-off task eligible to request information, the console and MCP usage
+view show elapsed time from the first activation to the recorded stop, whether
+the task completes, fails, or is cancelled. Active time includes work that
+continues until cancellation is confirmed. Reply wait runs from question
+creation to the accepted answer or closure. The task list shows only total elapsed time, with a Last run tooltip that also lists execution and reply
 wait. The task detail also shows time between activations.
 The phase durations use the existing UTC task events and input-wait timestamps
 with second-level precision. The detail shows the individual intervals and their
@@ -157,6 +158,9 @@ recorded before metering. Missing historical token counters are not estimated.
 For these ordinary tasks, the router proves the current reservation and uses the
 normal provider command and permission mode with structured output. An overridden
 command keeps its original output mode unless it already declares the structured
-flags. The console displays an input/output total when every activation has
-compatible measurements from one provider and CLI version.
-Individual attempts and grouped subtotals remain under measurement details.
+flags. The console displays the task's input/output consumption when each
+activation has compatible terminal counters from one provider and CLI version.
+A recorded terminal counter still contributes if the task ended by cancellation
+or Solar discarded the answer. If the provider did not emit complete counters,
+the list leaves the token total blank. The original measurements remain in
+Measurement details.

@@ -278,6 +278,16 @@ def test_natural_language_cancellation_stops_without_a_delivery(rig):
     assert reply(rig, question, ANSWER, "1002")["decision"]["kind"] == "continuation_input_closed"
     assert len(rig.sends()) == 1 and len(rig.prompts()) == 2
 
+    from runtime_views import console_task_detail, console_tasks
+    with rig.state.session() as store:
+        detail = console_task_detail(store, task)
+        row = next(item for item in console_tasks(store)["tasks"] if item["id"] == task)
+    assert detail["task_input_tokens"] == row["task_input_tokens"] == dict(input_tokens=104, output_tokens=19)
+    timing = detail["task_timing"]
+    assert timing["ended_at"] == timing["runs"][1]["ended_at"]
+    assert timing["elapsed_ms"] == timing["active_ms"] + timing["waiting_ms"] + timing["other_ms"]
+    assert len(timing["runs"]) == 2 and len(timing["waits"]) == 1
+
 
 def test_information_cannot_approve_a_revised_proposal_or_authorize_its_run(rig):
     task = make_task(rig)

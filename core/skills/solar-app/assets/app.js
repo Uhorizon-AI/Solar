@@ -1247,7 +1247,7 @@
     if (duration == null) return "";
     var value = dur(duration, true);
     var tooltip = t("task_run_duration") + ": " + value;
-    if (timing && timing.active_ms != null && timing.waiting_ms != null) {
+    if (timing && timing.has_wait !== false && timing.active_ms != null && timing.waiting_ms != null) {
       tooltip += "\n" + t("task_execution_short") + ": " + dur(timing.active_ms, true) +
         "\n" + t("task_waiting_short") + ": " + dur(timing.waiting_ms, true);
     }
