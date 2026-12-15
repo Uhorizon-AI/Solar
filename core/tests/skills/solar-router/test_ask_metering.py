@@ -727,7 +727,7 @@ def test_task_input_capture_failure_preserves_answer_only_for_current_owner(
 
     payload = dict(request_id="input-meter-fixture", text="Prepare a report.", channel="async-task",
                    mode="direct_only", task_input_run=dict(task_id=task, token=claim["token"]))
-    if not priority:
+    if not priority and stage != "finish":
         payload["provider"] = "codex"
     result = router.route(json.dumps(payload))
     if stale:

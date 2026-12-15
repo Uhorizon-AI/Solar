@@ -1784,8 +1784,10 @@ def _route(raw: str, state_home: Optional[str] = None) -> Dict[str, Any]:
                 raise ValueError("invalid task input execution")
             with solar_state.read_session() as store:
                 pinned = store.task_input_measurement_provider(task_input_run["task_id"], task_input_run["token"])
-            if pinned and provider_override != pinned:
-                raise ValueError("task input provider mismatch")
+            if pinned:
+                if provider_override and provider_override != pinned:
+                    raise ValueError("task input provider mismatch")
+                provider_override = pinned
             task_input_run["router_id"] = router_id
         except (ValueError, solar_state.StateError):
             return _failed(request_id, "task_input_measurement_invalid", "Invalid task input execution")

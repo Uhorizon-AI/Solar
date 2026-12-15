@@ -165,8 +165,7 @@ def task_input_totals(usage, timing, provider):
             or len(providers) != 1 or (provider and provider not in providers)
             or len(versions) != 1 or None in versions or len(models) != 1 or ambiguous_model):
         return None
-    return {
-        name: sum(g["metrics"][name]["subtotal"] or 0 for g in groups)
-        if sum(g["metrics"][name]["available"] for g in groups) == count else None
-        for name in ("input_tokens", "output_tokens")
-    }
+    counters = ("input_tokens", "output_tokens")
+    if any(sum(g["metrics"][name]["available"] for g in groups) != count for name in counters):
+        return None
+    return {name: sum(g["metrics"][name]["subtotal"] or 0 for g in groups) for name in counters}

@@ -325,3 +325,23 @@ def test_task_input_totals_respect_cli_and_model_compatibility(versions, models,
                              status="success", finished_at="finish", observations=[{"original": event}]))
     timing = dict(ended_at="finish", runs=[{}, {}])
     assert task_input_totals(project(attempts), timing, "Codex") == expected
+
+
+@pytest.mark.parametrize("case", ["missing_input", "missing_output", "open", "missing_attempt", "failed_attempt"])
+def test_task_input_totals_require_both_counters_in_every_finished_activation(case):
+    from token_usage import project, task_input_totals
+
+    counts = {"input_tokens": 0, "output_tokens": 1}
+    if case in {"missing_input", "missing_output"}:
+        counts.pop(case.removeprefix("missing_") + "_tokens")
+    attempts = [
+        dict(id="1", execution_id="1", provider="codex", cli_version="1",
+             status="success", finished_at="a", observations=[{"original": observation(input_tokens=2, output_tokens=1)}]),
+        dict(id="2", execution_id="2", provider="codex", cli_version="1",
+             status="failed" if case == "failed_attempt" else "success",
+             finished_at="b", observations=[{"original": observation(**counts)}]),
+    ]
+    if case == "missing_attempt":
+        attempts.pop()
+    timing = dict(ended_at=None if case == "open" else "b", runs=[{}, {}])
+    assert task_input_totals(project(attempts), timing, "codex") is None

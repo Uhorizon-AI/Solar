@@ -1228,10 +1228,10 @@
 
   function taskInputTokens(tokens) {
     var input = tokens.input_tokens, output = tokens.output_tokens;
-    if (input == null && output == null) return "";
+    if (input == null || output == null) return "";
     var title = t("usage_input_tokens") + " → " + t("usage_output_tokens");
     return '<div class="token-summary compact" title="' + esc(title) + '">' +
-      esc((input == null ? "—" : decimal(input)) + " → " + (output == null ? "—" : decimal(output))) + '</div>';
+      esc(decimal(input) + " → " + decimal(output)) + '</div>';
   }
 
   function taskTiming(timing, compact) {
