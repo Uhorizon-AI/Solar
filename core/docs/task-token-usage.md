@@ -147,7 +147,8 @@ reconciled durations remain excluded from averages. No missing provider is infer
 For a task that requested information, the console and MCP usage view show total
 elapsed time from the first activation, active execution time across activations,
 and time waiting for the person, from question creation to the accepted answer
-or closure. Additional time between activations remains visible separately.
+or closure. The task list shows only total elapsed time, with execution and reply
+wait in its tooltip. The task detail also shows time between activations.
 The phase durations use the existing UTC task events and input-wait timestamps
 with second-level precision. The detail shows the individual intervals and their
 source IDs. This trace also works for historical tasks whose input waits were

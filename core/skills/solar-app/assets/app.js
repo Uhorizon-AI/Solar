@@ -24,6 +24,8 @@
       task_run_duration: "Last recorded run duration",
       task_elapsed: "Total elapsed",
       task_active: "Active execution",
+      task_execution_short: "Execution",
+      task_waiting_short: "Waiting",
       task_input_waiting: "Waiting for a reply",
       task_other_time: "Other time",
       task_timing_details: "Recorded timings",
@@ -237,6 +239,8 @@
       task_run_duration: "Duración de la última ejecución registrada",
       task_elapsed: "Tiempo total",
       task_active: "Ejecución activa",
+      task_execution_short: "Ejecución",
+      task_waiting_short: "Espera",
       task_input_waiting: "Espera de respuesta",
       task_other_time: "Otro tiempo",
       task_timing_details: "Tiempos registrados",
@@ -600,12 +604,15 @@
     if (!date) return t("no_data");
     return date.toLocaleDateString(LANG === "es" ? "es-ES" : "en-GB", { day: "numeric", month: "short", year: "numeric", timeZone: TZ });
   }
-  function dur(value) {
+  function dur(value, compact) {
     if (value == null || value === "") return "—";
     var v = Number(value);
     if (!isFinite(v)) return "—";
     if (v < 1000) return Math.round(v) + " ms";
-    if (v < 60000) return decimal((v / 1000).toFixed(1)) + " s";
+    if (v < 60000) {
+      var seconds = (v / 1000).toFixed(1);
+      return decimal(compact ? Number(seconds) : seconds) + " s";
+    }
     if (v < 3600000) return Math.floor(v / 60000) + " min " + Math.round((v % 60000) / 1000) + " s";
     if (v < 86400000) return Math.floor(v / 3600000) + " h " + Math.round((v % 3600000) / 60000) + " min";
     return decimal((v / 86400000).toFixed(1)) + " d";
@@ -1236,13 +1243,16 @@
 
   function taskTiming(timing, compact) {
     if (!timing) return "";
+    if (compact) {
+      var tooltip = t("task_execution_short") + ": " + dur(timing.active_ms, true) + "\n" +
+        t("task_waiting_short") + ": " + dur(timing.waiting_ms, true);
+      return '<div class="task-run-duration" title="' + esc(tooltip) + '">' + esc(dur(timing.elapsed_ms, true)) + '</div>';
+    }
     var fields = [["task_elapsed", "elapsed_ms"], ["task_active", "active_ms"], ["task_input_waiting", "waiting_ms"]];
     if (timing.other_ms) fields.push(["task_other_time", "other_ms"]);
     var rows = fields.map(function (entry) {
       return t(entry[0]) + " " + dur(timing[entry[1]]);
     });
-    if (compact) return '<div class="task-run-duration" title="' + esc(rows.join(" · ")) + '">' + esc(rows[0]) +
-      '<div>' + esc(rows.slice(1, 3).join(" · ")) + '</div></div>';
     function intervals(label, records) {
       return (records || []).map(function (row, index) {
         return '<li>' + esc(t(label) + " " + (index + 1) + " · " + fmt(row.started_at, true) + " → " +

@@ -1251,7 +1251,7 @@ async function settled() {
   lack(page.els.health.innerHTML, 'class="token-summary compact"', "no token placeholder without measurements");
   lack(page.els.health.innerHTML, 'class="task-run-duration"', "no duration placeholder without recorded time");
 
-  const taskTiming = { elapsed_ms: 28000, active_ms: 9000, waiting_ms: 17000, other_ms: 2000 };
+  const taskTiming = { elapsed_ms: 49000, active_ms: 16000, waiting_ms: 32000, other_ms: 1000 };
   page = await open(fixture([
     mk("resumed", "completed", { task_timing: taskTiming, task_input_tokens: { input_tokens: 104, output_tokens: 19 } }),
     mk("historical", "completed", { task_timing: taskTiming }),
@@ -1259,9 +1259,11 @@ async function settled() {
   page.click({ "data-filter": "all" });
   view = page.els.health.innerHTML;
   need(view, "104 → 19", "resumed task shows cumulative tokens");
-  need(view, "Total elapsed 28.0 s", "elapsed time includes the wait");
-  need(view, "Active execution 9.0 s", "active execution is shown separately");
-  need(view, "Waiting for a reply 17.0 s", "reply wait is shown separately");
+  need(view, 'class="task-run-duration" title="Execution: 16 s\nWaiting: 32 s">49 s</div>',
+    "the row shows only elapsed time, with active and waiting times on hover");
+  lack(view, "Total elapsed", "no redundant label in the task list");
+  lack(view, "Active execution", "no breakdown line in the task list");
+  lack(view, "Waiting for a reply", "no wait line in the task list");
   lack(view, "Token counts unavailable", "historical task has no token placeholder");
   if ((view.match(/class="token-summary compact"/g) || []).length !== 1) {
     throw new Error("only the measured task renders tokens");
@@ -1283,6 +1285,7 @@ async function settled() {
   await settled();
   view = page.els.health.innerHTML;
   need(view, "Recorded timings", "resumed detail shows the two activations");
+  need(view, "Other time 1.0 s", "the additional time stays traceable in the detail");
   need(view, "Original measurement evidence", "measured activation remains in the technical trace");
   lack(view, 'class="token-summary', "a subtotal with missing activations does not appear as a task total");
 
