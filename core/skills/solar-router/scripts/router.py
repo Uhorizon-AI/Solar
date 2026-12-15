@@ -15,6 +15,7 @@ import datetime
 import json
 import os
 import shlex
+import sqlite3
 import pathlib
 import re
 import subprocess
@@ -1229,6 +1230,18 @@ def _grant(state_home: Optional[str]) -> tuple:
     return (state_home,) if state_home else ()
 
 
+def _task_input_provider(identity, provider=None):
+    """Check execution authority even when telemetry cannot write an attempt."""
+    try:
+        with solar_state.read_session() as store:
+            pinned = store.task_input_measurement_provider(identity["task_id"], identity["token"])
+    except (OSError, sqlite3.Error, solar_state.StateBusy, solar_state.StateUnavailable) as exc:
+        raise solar_state.ReviewInputsInvalid("task input reservation could not be verified") from exc
+    if provider and pinned and provider != pinned:
+        raise solar_state.ReviewInputsInvalid("task input provider mismatch")
+    return pinned
+
+
 def _run_task_input_provider(provider, prompt, state_home, identity):
     from ask_metering import StateObserver, output_flags
 
@@ -1238,25 +1251,34 @@ def _run_task_input_provider(provider, prompt, state_home, identity):
     structured = provider in solar_state.VERIFIED_PROFILES["ask_readonly_v1"] and (
         not override or all(flag in shlex.split(override) for flag in output_flags(provider)))
     observer = StateObserver(solar_state, identity["task_id"], identity["token"],
-                             identity["router_id"], provider, task_input=True)
+                             identity["router_id"], provider, task_input=True,
+                             record=not identity.get("attempt_close_failed"))
     if identity.get("unrecorded_attempt"):
         observer.capture_problem("prior_attempt_unrecorded")
     if observer.id is None:
         identity["unrecorded_attempt"] = True
     outcome = "failed"
+    def validate_provider():
+        _task_input_provider(identity, provider)
+
     try:
         if structured:
-            answer = adapter.run(prompt, state_home=state_home, observer=observer)
+            answer = adapter.run(prompt, state_home=state_home, observer=observer, before_launch=validate_provider)
         else:
+            validate_provider()
             observer.capture_problem("unstructured_output")
             answer = run_strict_provider(provider, prompt, state_home)[0]
         outcome = "success"
-        return answer
     except (TimeoutError, subprocess.TimeoutExpired):
         outcome = "timeout"
         raise
     finally:
-        observer.finish(outcome, launch_unconfirmed=not structured)
+        if not observer.finish(outcome, launch_unconfirmed=not structured):
+            # Leave this evidence unfinished and carry on without recording more
+            # attempts rather than competing for the outstanding ledger entry.
+            identity["attempt_close_failed"] = True
+    validate_provider()
+    return answer
 
 
 def run_with_fallback(prompt: str, state_home: Optional[str] = None, *, task_input_run=None) -> tuple:
@@ -1782,12 +1804,8 @@ def _route(raw: str, state_home: Optional[str] = None) -> Dict[str, Any]:
             if (not isinstance(task_input_run, dict) or set(task_input_run) != {"task_id", "token"}
                     or channel != "async-task" or mode != "direct_only"):
                 raise ValueError("invalid task input execution")
-            with solar_state.read_session() as store:
-                pinned = store.task_input_measurement_provider(task_input_run["task_id"], task_input_run["token"])
-            if pinned:
-                if provider_override and provider_override != pinned:
-                    raise ValueError("task input provider mismatch")
-                provider_override = pinned
+            pinned = _task_input_provider(task_input_run, provider_override)
+            provider_override = pinned or provider_override
             task_input_run["router_id"] = router_id
         except (ValueError, solar_state.StateError):
             return _failed(request_id, "task_input_measurement_invalid", "Invalid task input execution")

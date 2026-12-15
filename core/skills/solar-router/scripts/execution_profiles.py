@@ -220,9 +220,10 @@ DOCTOR_TIMEOUT = 30
 REMOTE_SETTINGS_CACHE = ".claude/remote-settings.json"
 REMOTE_SETTINGS_SYNC_WAIT = 10.0  # seconds to wait for that sync before giving up
 REMOTE_SETTINGS_POLL = 0.25
-# The only wording of a Team/Enterprise account whose remote fetch has not been read yet. The real
-# output uses the `…` character; `_doctor_lines` normalizes it to the ASCII form compared here.
+# Team/Enterprise can report a pending fetch or a resolved absence. Both require a fresh,
+# empty cache. `_doctor_lines` normalizes the Unicode ellipsis in the pending result.
 DOCTOR_REMOTE_PENDING = "checking... (fetch in progress; re-run in a moment)"
+DOCTOR_REMOTE_NONE = "none configured for this organization"
 DOCTOR_ORGANIZATION_LOADED = "loaded from api.anthropic.com"
 
 
@@ -321,12 +322,9 @@ def _doctor_check(binary: str, env: dict, cwd: str):
     what no local file can show (server-managed settings). Only the exact wording of an account with
     no organization policy counts; anything else, or any failure to ask, is not proof of absence.
 
-    A Team or Enterprise account never reaches `not fetched`: doctor exits while the remote fetch is
-    still in progress (`Managed settings (remote): checking...`) and reports the organization's product
-    options as `Organization policy: Loaded from api.anthropic.com`. That exact pair proves nothing
-    by itself. The same command starts a background sync of the CLI's cache of the server-managed
-    settings, so the pair counts only when that cache is stamped as synced after this check began
-    and is empty. The cache is a user-owned file: it is trusted as the policy the CLI itself loads at
+    For a Team or Enterprise account, doctor may report a pending fetch or a resolved absence
+    alongside `Organization policy: Loaded from api.anthropic.com`. Either state requires the
+    CLI's cache of server-managed settings to be stamped after this check began and empty. The cache is a user-owned file: it is trusted as the policy the CLI itself loads at
     startup, not as an attestation against a process that can write the user's home."""
     started_ms = time.time_ns() // 1_000_000
     try:
@@ -343,7 +341,7 @@ def _doctor_check(binary: str, env: dict, cwd: str):
     organization = lines.get("organization policy") or ""
     if remote.startswith("not fetched") and organization.startswith("not applicable"):
         return None
-    if remote == DOCTOR_REMOTE_PENDING and organization == DOCTOR_ORGANIZATION_LOADED:
+    if remote in (DOCTOR_REMOTE_PENDING, DOCTOR_REMOTE_NONE) and organization == DOCTOR_ORGANIZATION_LOADED:
         return _remote_settings_cache(env, started_ms)
     return "doctor_unrecognized"
 

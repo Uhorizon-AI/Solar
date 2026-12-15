@@ -88,7 +88,7 @@ def review_observation(provider, result, usage, successful=True):
     return observation
 
 
-def run(provider, cmd, *, cwd, env, timeout, observer):
+def run(provider, cmd, *, cwd, env, timeout, observer, before_launch=None):
     """Read stdout/stderr concurrently under a wall deadline, committing before another event.
 
     The child inherits the executor-owned process group, just like unmetered questions.
@@ -101,6 +101,8 @@ def run(provider, cmd, *, cwd, env, timeout, observer):
         version = version.stdout.strip()[:160] if version.returncode == 0 else None
     except (OSError, subprocess.SubprocessError):
         version = None
+    if before_launch is not None:
+        before_launch()
     proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                             stderr=subprocess.PIPE, cwd=cwd, env=env)
     text = ''
@@ -238,12 +240,14 @@ def run(provider, cmd, *, cwd, env, timeout, observer):
 
 class StateObserver:
     """Per-invocation receiver; no mutable state on the provider singleton."""
-    def __init__(self, state, task_id, token, router_id, provider, model=None, *, task_input=False):
+    def __init__(self, state, task_id, token, router_id, provider, model=None, *, task_input=False, record=True):
         self.state, self.token = state, token
         self.task_input = task_input
         self.started = False
         self.problem = None
         self.id = None
+        if not record:
+            return
         try:
             with state.session() as store:
                 kwargs = {"task_input": True} if task_input else {}
@@ -286,11 +290,14 @@ class StateObserver:
     def capture_problem(self, code):
         self.problem = self.problem or code
 
-    def finish(self, status, *, launch_unconfirmed=False):
+    def finish(self, status, *, launch_unconfirmed=False) -> bool:
+        """Return whether this observer left no open attempt."""
         if self.id is None:
-            return
+            return True
         try:
             with self.state.session() as store:
                 store.token_attempt_finish(self.id, self.token, status if self.started or launch_unconfirmed else 'not_launched', self.problem)
         except Exception as exc:
             self._persistence_failed(exc)
+            return False
+        return True

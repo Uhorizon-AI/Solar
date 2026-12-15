@@ -671,7 +671,8 @@ def test_a_meter_that_cannot_persist_rejected_counters_keeps_the_client_failure(
     ("observe", False, False), ("observe", True, False),
     ("finish", False, False), ("finish", True, False),
     ("start", False, False), ("start", True, False), ("start", False, True),
-    ("prior_unrecorded", False, True),
+    ("prior_unrecorded", False, True), ("prior_unfinished", False, True),
+    ("cancel_before_launch", True, False), ("cancel_before_accept", True, False),
 ])
 def test_task_input_capture_failure_preserves_answer_only_for_current_owner(
         isolated_runtime, tmp_path, monkeypatch, stage, stale, priority):
@@ -689,12 +690,14 @@ def test_task_input_capture_failure_preserves_answer_only_for_current_owner(
         assert claim["claimed"]
 
     stub = tmp_path / "meter-client"
+    launched = tmp_path / "launched"
     events = [
         {"type": "item.completed", "item": {"type": "agent_message", "text": "Report ready"}},
         {"type": "turn.completed", "usage": {"input_tokens": 40, "output_tokens": 8}},
     ]
-    stub.write_text("#!" + sys.executable + "\nimport json, sys\n"
+    stub.write_text("#!" + sys.executable + "\nimport json, sys\nfrom pathlib import Path\n"
                     'if "--version" in sys.argv: print("fixture-1"); sys.exit()\n'
+                    f"Path({str(launched)!r}).touch()\n"
                     "for event in " + repr(events) + ": print(json.dumps(event))\n")
     stub.chmod(0o700)
     monkeypatch.setattr(PROVIDERS["codex"], "resolve_binary", lambda _: str(stub))
@@ -706,7 +709,7 @@ def test_task_input_capture_failure_preserves_answer_only_for_current_owner(
 
     if priority:
         monkeypatch.setenv("SOLAR_ROUTER_PROVIDER_PRIORITY", "codex,claude")
-    if stage == "prior_unrecorded":
+    if stage in {"prior_unrecorded", "prior_unfinished"}:
         monkeypatch.setenv("SOLAR_ROUTER_PROVIDER_PRIORITY", "claude,codex")
         monkeypatch.setenv("SOLAR_ROUTER_CLAUDE_CMD", "plain-fixture")
         original_start = st.Session.token_attempt_start
@@ -719,8 +722,40 @@ def test_task_input_capture_failure_preserves_answer_only_for_current_owner(
         def fail_plain(_prompt):
             raise RuntimeError("Plain fallback fixture")
 
-        monkeypatch.setattr(st.Session, "token_attempt_start", start)
+        if stage == "prior_unrecorded":
+            monkeypatch.setattr(st.Session, "token_attempt_start", start)
+        else:
+            original_finish = st.Session.token_attempt_finish
+            close_calls = []
+
+            def fail_first_close(self, *args, **kwargs):
+                close_calls.append(args[0])
+                if len(close_calls) == 1:
+                    fail_write()
+                return original_finish(self, *args, **kwargs)
+
+            monkeypatch.setattr(st.Session, "token_attempt_finish", fail_first_close)
         monkeypatch.setattr(PROVIDERS["claude"], "run", fail_plain)
+    elif stage in {"cancel_before_launch", "cancel_before_accept"}:
+        def cancel():
+            with st.session() as store:
+                store.task_cancel(task)
+
+        def unavailable(*args, **kwargs):
+            if stage == "cancel_before_launch":
+                cancel()
+            raise sqlite3.OperationalError("fixture unavailable")
+
+        monkeypatch.setattr(st.Session, "token_attempt_start", unavailable)
+        if stage == "cancel_before_accept":
+            original_run = PROVIDERS["codex"].run
+
+            def cancel_after_run(*args, **kwargs):
+                answer = original_run(*args, **kwargs)
+                cancel()
+                return answer
+
+            monkeypatch.setattr(PROVIDERS["codex"], "run", cancel_after_run)
     else:
         write = {"start": "token_attempt_start", "observe": "token_observe", "finish": "token_attempt_finish"}
         monkeypatch.setattr(st.Session, write[stage], fail_write)
@@ -732,6 +767,12 @@ def test_task_input_capture_failure_preserves_answer_only_for_current_owner(
     result = router.route(json.dumps(payload))
     if stale:
         assert result["status"] == "failed"
+        assert not result["reply_text"]
+        if stage in {"cancel_before_launch", "cancel_before_accept"}:
+            assert launched.exists() == (stage == "cancel_before_accept")
+            with st.read_session() as store:
+                assert store.cancellation_requested(task)
+                assert not store.task_token_usage(task)["attempts"]
     else:
         assert result["status"] == "success", result
         assert result["provider_used"] == "codex"
@@ -746,4 +787,11 @@ def test_task_input_capture_failure_preserves_answer_only_for_current_owner(
                 "observe": "persistence_failed",
                 "finish": "unfinished",
                 "prior_unrecorded": "prior_attempt_unrecorded",
+                "prior_unfinished": "terminal_missing",
             }[stage]
+        if stage == "prior_unfinished":
+            attempts = usage["attempts"]
+            assert len(attempts) == 1
+            assert attempts[0]["provider"] == "claude"
+            assert attempts[0]["finished_at"] is None
+            assert launched.exists()
