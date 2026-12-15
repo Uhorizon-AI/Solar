@@ -85,6 +85,11 @@ class AgyProvider(BaseProvider):
     def read_only_args(self, cwd):
         return ["--mode", "plan", "--add-dir", str(cwd)], "--mode plan"
 
+    def static_network_check(self, home, workspace):
+        """`--sandbox` turns the shell's network off and Antigravity documents no allow list for it."""
+        return {"status": "blocked", "detail": "--sandbox has no network and no allow list is documented; gh/git over HTTPS fail here",
+                "where": "no setting; route GitHub tasks to codex, claude or agent, or set SOLAR_ROUTER_AGY_CMD"}
+
     def static_permission_checks(self, home, workspace):
         """No readable rules to judge, so `unknown`; the fix is what Antigravity's docs give.
 

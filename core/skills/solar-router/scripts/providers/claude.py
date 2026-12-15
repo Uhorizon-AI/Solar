@@ -7,6 +7,9 @@ from cli_permissions import Finding, MCP_READ_TOOLS, MCP_SERVER, MISSING, mcp_re
 from .base import BaseProvider, SOLAR_ROOT, SOLAR_WORKSPACE, env_int
 
 
+GITHUB_HOSTS = ["github.com", "api.github.com"]
+
+
 def native_sandbox_settings() -> dict:
     """Claude's own protections, switched on for a task.
 
@@ -18,10 +21,14 @@ def native_sandbox_settings() -> dict:
     what a non-interactive run cannot ask for: the Solar MCP, web access and reading the
     framework, which lives outside the workspace. The root is absolute, so the rule starts
     with two slashes (`Read(//path/**)`); with one it would be relative to the project.
+    The shell may reach GitHub and nothing else (`network.allowedDomains`); `gh` is a Go
+    binary, so on macOS `enableWeakerNetworkIsolation` lets it verify TLS through the system
+    trust service. Without both, an unattended task cannot run `gh` or `git` over HTTPS.
     """
     return {
         "sandbox": {"enabled": True, "autoAllowBashIfSandboxed": True, "allowUnsandboxedCommands": False,
-                    "failIfUnavailable": True},
+                    "failIfUnavailable": True,
+                    "network": {"allowedDomains": list(GITHUB_HOSTS)}, "enableWeakerNetworkIsolation": True},
         "permissions": {"allow": ["mcp__solar", "WebSearch", "WebFetch", f"Read(//{str(SOLAR_ROOT).lstrip('/')}/**)"]},
     }
 
@@ -34,6 +41,14 @@ class ClaudeProvider(BaseProvider):
         # Exotic installs can override the whole command with SOLAR_ROUTER_CLAUDE_CMD.
         settings = shlex.quote(json.dumps(native_sandbox_settings(), separators=(",", ":")))
         return f"claude -p --permission-mode acceptEdits --settings {settings} --no-session-persistence"
+
+    def static_network_check(self, home, workspace):
+        if os.getenv("SOLAR_ROUTER_CLAUDE_CMD") or os.getenv("SOLAR_AI_CLAUDE_CMD"):
+            return {"status": "unknown", "detail": "the launch command is overridden; Solar does not know its sandbox", "where": "SOLAR_ROUTER_CLAUDE_CMD"}
+        domains = native_sandbox_settings()["sandbox"].get("network", {}).get("allowedDomains", [])
+        if all(h in domains for h in GITHUB_HOSTS):
+            return {"status": "ok", "detail": f"sandbox.network.allowedDomains = {', '.join(domains)}", "where": "providers/claude.py native_sandbox_settings()"}
+        return {"status": "blocked", "detail": "the shell has no network", "where": "providers/claude.py native_sandbox_settings()"}
 
     def ask_prefix(self):
         return ["-p", "--no-session-persistence"]

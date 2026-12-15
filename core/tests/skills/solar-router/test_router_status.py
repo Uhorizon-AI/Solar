@@ -59,7 +59,7 @@ def _run_status(env, *args):
 
 
 def _providers_block(out: str) -> list[str]:
-    block = out.split("Providers:")[1].split("In-flight:")[0]
+    block = out.split("Providers:")[1].split("GitHub network")[0]
     return [line.strip() for line in block.splitlines() if line.strip()]
 
 
@@ -281,3 +281,9 @@ def test_last_limits_the_listing(status_env):
             store.audit_append(_start(f"run{i}0000-x", request_id=f"r{i}", ts=f"2026-10-28T10:00:0{i}+00:00"))
     last = _run_status(status_env, "--last", "2").stdout.split("Last 2 executions:")[1]
     assert last.count("router=") == 2 and "run20000" in last and "run00000" not in last
+
+
+def test_status_lists_github_network_per_client(status_env):
+    status_env["SOLAR_ROUTER_PROVIDER_PRIORITY"] = "codex"
+    proc = _run_status(status_env)
+    assert "GitHub network" in proc.stdout and "codex:" in proc.stdout.split("GitHub network")[1], proc.stdout

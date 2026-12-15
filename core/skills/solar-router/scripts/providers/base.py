@@ -226,6 +226,14 @@ class BaseProvider(ABC):
         """
         return []
 
+    def static_network_check(self, home: pathlib.Path, workspace: pathlib.Path) -> dict:
+        """Can this client's shell reach GitHub inside the sandbox Solar launches it with?
+
+        Read from the client's own settings, no model call. `status` is `ok`, `blocked` or
+        `unknown`; `where` names the one place that decides it.
+        """
+        return {"status": "unknown", "detail": "not modelled for this client", "where": ""}
+
     def permission_fix_hint(self, check: str) -> str:
         return {"mcp_read": f"allow the Solar MCP read tools ({', '.join(MCP_READ_TOOLS)}) in the client's own permission settings",
                 "write_guard": "make the client's own settings stop overriding its read-only mode"}[check]

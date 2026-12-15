@@ -106,6 +106,13 @@ else
 fi
 
 # ---------------------------------------------------------------------------
+# 1b. GitHub network per client (static: its own settings, no model call)
+# ---------------------------------------------------------------------------
+echo ""
+echo "  GitHub network (shell sandbox of each client):"
+$PYTHON "$SCRIPT_DIR/network_preflight.py" 2>/dev/null || true
+
+# ---------------------------------------------------------------------------
 # 2. In-flight processes (start without matching end)
 # ---------------------------------------------------------------------------
 echo ""

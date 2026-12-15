@@ -466,7 +466,9 @@ class TestClaudeProvider(unittest.TestCase):
         settings = json.loads(argv[argv.index("--settings") + 1])
         self.assertEqual(settings["sandbox"], {"enabled": True, "autoAllowBashIfSandboxed": True,
                                                "allowUnsandboxedCommands": False,
-                                               "failIfUnavailable": True})
+                                               "failIfUnavailable": True,
+                                               "network": {"allowedDomains": ["github.com", "api.github.com"]},
+                                               "enableWeakerNetworkIsolation": True})
         self.assertIn("mcp__solar", settings["permissions"]["allow"])  # a headless run cannot ask for it
 
     def test_the_sandbox_refuses_to_start_unconfined(self):

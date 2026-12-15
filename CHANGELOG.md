@@ -7,6 +7,8 @@ The format is based on Keep a Changelog.
 ## [Unreleased]
 
 ### Fixed
+
+- router: an unattended task can reach GitHub in every client. Claude's task sandbox allows `github.com` and `api.github.com` (`sandbox.network.allowedDomains` plus `enableWeakerNetworkIsolation` for `gh`); `solar status` now shows, per client, whether its shell can reach GitHub (`network_preflight.py`, read from each client's own settings: Codex `network_access`, Cursor `networkPolicy.allow`, Claude's launch settings; Antigravity has no setting and is reported blocked). Before, with `approval_policy="never"` the sandbox refused every escalation and recurring tasks that call `gh` failed the next morning.
 - CLI and tasks (#184, #212): `solar approve --pending` lists live run authorizations alongside continuation decisions with IDs, known deadlines and confirmation commands. Recurring tasks can be listed before their next wait starts. Task queries and the console identify expired waits until the worker processes them while keeping their stored status `queued`.
 
 ### Added

@@ -46,6 +46,22 @@ class CodexProvider(BaseProvider):
     def ask_separator(self):
         return ["--"]
 
+    def static_network_check(self, home, workspace):
+        """Codex's workspace-write network is all or nothing: `[sandbox_workspace_write] network_access`.
+
+        Solar passes `approval_policy="never"`, so nobody can approve an escalation at run time:
+        the setting has to be on before the task starts.
+        """
+        path = pathlib.Path(os.getenv("CODEX_HOME") or home / ".codex") / "config.toml"
+        where = f"{path} [sandbox_workspace_write] network_access"
+        config = read_toml(path)
+        if config is None:
+            return {"status": "unknown", "detail": f"{path} is missing or unreadable", "where": where}
+        section = config.get("sandbox_workspace_write")
+        if isinstance(section, dict) and section.get("network_access") is True:
+            return {"status": "ok", "detail": "network_access = true (all hosts: Codex cannot filter by domain)", "where": where}
+        return {"status": "blocked", "detail": "network_access is not true: the shell has no network and an escalation is refused", "where": where}
+
     def static_permission_checks(self, home, workspace):
         """`write_guard` comes from Solar's own ask command; `mcp_read` from `mcp_servers` in config.toml."""
         flags, _ = self.read_only_args(workspace)

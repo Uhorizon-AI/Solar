@@ -29,6 +29,21 @@ class AgentProvider(BaseProvider):
     def read_only_args(self, cwd):
         return ["--mode", "ask", "--workspace", str(cwd)], "--mode ask"
 
+    def static_network_check(self, home, workspace):
+        """Cursor's sandbox allows only the hosts in `networkPolicy.allow` of `.cursor/sandbox.json`."""
+        from .claude import GITHUB_HOSTS
+        files = [workspace / ".cursor" / "sandbox.json", home / ".cursor" / "sandbox.json"]
+        allowed = set()
+        for path in files:
+            policy = (read_json(path) or {}).get("networkPolicy")
+            if isinstance(policy, dict) and isinstance(policy.get("allow"), list):
+                allowed.update(str(h) for h in policy["allow"])
+        where = f"{files[1]} networkPolicy.allow (or {files[0]})"
+        missing = [h for h in GITHUB_HOSTS if h not in allowed and "*" not in allowed]
+        if not missing:
+            return {"status": "ok", "detail": "networkPolicy.allow names " + ", ".join(GITHUB_HOSTS), "where": where}
+        return {"status": "blocked", "detail": "networkPolicy.allow lacks " + ", ".join(missing), "where": where}
+
     def static_permission_checks(self, home, workspace):
         """Cursor decides by `approvalMode` and the `permissions` lists of its CLI config."""
         user = home / ".cursor" / "cli-config.json"
