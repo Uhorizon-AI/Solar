@@ -1239,8 +1239,8 @@ async function settled() {
   view = page.els.health.innerHTML;
   need(view, 'class="task-when note"', "When is not an optional cell hidden on mobile");
   need(view, "0 → 5", "zero input is a measurement, not absence");
-  need(view, "3 min 20 s", "When includes known duration");
-  need(view, "Last recorded run duration", "task duration describes the last run");
+  need(view, 'class="task-run-duration" title="Last run: 3 min 20 s">3 min 20 s</div>',
+    "a run without a breakdown has a one-line tooltip");
   page = await open(fixture([mk("partial", "completed", { token_groups: [tokenGroup(null, 5, 1, 2)], duration_ms: 0 })]));
   page.click({ "data-filter": "all" });
   view = page.els.health.innerHTML;
@@ -1253,13 +1253,13 @@ async function settled() {
 
   const taskTiming = { elapsed_ms: 49000, active_ms: 16000, waiting_ms: 32000, other_ms: 1000 };
   page = await open(fixture([
-    mk("resumed", "completed", { task_timing: taskTiming, task_input_tokens: { input_tokens: 104, output_tokens: 19 } }),
+    mk("resumed", "completed", { task_timing: taskTiming, task_input_tokens: { input_tokens: 42237, output_tokens: 1302 } }),
     mk("historical", "completed", { task_timing: taskTiming }),
   ]));
   page.click({ "data-filter": "all" });
   view = page.els.health.innerHTML;
-  need(view, "104 → 19", "resumed task shows cumulative tokens");
-  need(view, 'class="task-run-duration" title="Execution: 16 s\nWaiting: 32 s">49 s</div>',
+  need(view, "42,237 → 1,302", "resumed task uses the standard token separators");
+  need(view, 'class="task-run-duration" title="Last run: 49 s\nExecution: 16 s\nWaiting: 32 s">49 s</div>',
     "the row shows only elapsed time, with active and waiting times on hover");
   lack(view, "Total elapsed", "no redundant label in the task list");
   lack(view, "Active execution", "no breakdown line in the task list");
@@ -1268,6 +1268,17 @@ async function settled() {
   if ((view.match(/class="token-summary compact"/g) || []).length !== 1) {
     throw new Error("only the measured task renders tokens");
   }
+
+  page = await open(fixture([
+    mk("resumed", "completed", { task_timing: taskTiming, task_input_tokens: { input_tokens: 42237, output_tokens: 1302 } }),
+    mk("ordinary", "completed", { token_groups: [tokenGroup(74662, 8532)], duration_ms: 148000 }),
+  ]), { language: "es" });
+  page.click({ "data-filter": "all" });
+  view = page.els.health.innerHTML;
+  need(view, "42.237 → 1.302", "resumed token totals use the Spanish separator");
+  need(view, "74.662 → 8.532", "ordinary token totals use the same Spanish separator");
+  need(view, 'title="Última ejecución: 49 s\nEjecución: 16 s\nEspera: 32 s">49 s</div>', "breakdown is localized");
+  need(view, 'title="Última ejecución: 2 min 28 s">2 min 28 s</div>', "one-line tooltip is localized");
 
   const partialResumed = Object.assign({}, curated, {
     task_timing: Object.assign({}, taskTiming, { runs: [

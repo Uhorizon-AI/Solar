@@ -21,7 +21,7 @@
       copy: "Copy", copied: "Copied", copy_failed: "Copy failed",
       usage_technical: "Measurement details",
       duration_timestamps: "Approximate duration calculated from recorded start and end times",
-      task_run_duration: "Last recorded run duration",
+      task_run_duration: "Last run",
       task_elapsed: "Total elapsed",
       task_active: "Active execution",
       task_execution_short: "Execution",
@@ -236,7 +236,7 @@
       copy: "Copy", copied: "Copiado", copy_failed: "No se pudo copiar",
       usage_technical: "Detalles de medición",
       duration_timestamps: "Duración aproximada calculada a partir del inicio y fin registrados",
-      task_run_duration: "Duración de la última ejecución registrada",
+      task_run_duration: "Última ejecución",
       task_elapsed: "Tiempo total",
       task_active: "Ejecución activa",
       task_execution_short: "Ejecución",
@@ -1100,7 +1100,7 @@
         '<div class="opt ' + (task.channel ? "" : "note") + '">' + esc(channelLabel(task.channel)) + "</div>" +
         '<div class="task-when note">' + esc(fmt(task.created_at)) + (task.task_input_tokens ? taskInputTokens(task.task_input_tokens) :
           task.task_timing ? "" : tokenGroups(task.token_groups, true)) +
-        (task.task_timing ? taskTiming(task.task_timing, true) : task.duration_ms == null ? "" : '<div class="task-run-duration" title="' + esc(t("task_run_duration") + (task.duration_source === "timestamps" ? " · " + t("duration_timestamps") : "")) + '">' + esc(dur(task.duration_ms)) + '</div>') + '</div>' +
+        taskRunDuration(task) + '</div>' +
         '<div class="opt req" title="' + esc(t("col_requester")) + ": " + t("gap") + '"></div></div>';
     });
     var selected = ui.task ? byId[ui.task] : null;
@@ -1238,16 +1238,24 @@
     if (input == null || output == null) return "";
     var title = t("usage_input_tokens") + " → " + t("usage_output_tokens");
     return '<div class="token-summary compact" title="' + esc(title) + '">' +
-      esc(decimal(input) + " → " + decimal(output)) + '</div>';
+      esc(nf(input) + " → " + nf(output)) + '</div>';
   }
 
-  function taskTiming(timing, compact) {
-    if (!timing) return "";
-    if (compact) {
-      var tooltip = t("task_execution_short") + ": " + dur(timing.active_ms, true) + "\n" +
-        t("task_waiting_short") + ": " + dur(timing.waiting_ms, true);
-      return '<div class="task-run-duration" title="' + esc(tooltip) + '">' + esc(dur(timing.elapsed_ms, true)) + '</div>';
+  function taskRunDuration(task) {
+    var timing = task.task_timing;
+    var duration = timing ? timing.elapsed_ms : task.duration_ms;
+    if (duration == null) return "";
+    var value = dur(duration, true);
+    var tooltip = t("task_run_duration") + ": " + value;
+    if (timing && timing.active_ms != null && timing.waiting_ms != null) {
+      tooltip += "\n" + t("task_execution_short") + ": " + dur(timing.active_ms, true) +
+        "\n" + t("task_waiting_short") + ": " + dur(timing.waiting_ms, true);
     }
+    return '<div class="task-run-duration" title="' + esc(tooltip) + '">' + esc(value) + '</div>';
+  }
+
+  function taskTiming(timing) {
+    if (!timing) return "";
     var fields = [["task_elapsed", "elapsed_ms"], ["task_active", "active_ms"], ["task_input_waiting", "waiting_ms"]];
     if (timing.other_ms) fields.push(["task_other_time", "other_ms"]);
     var rows = fields.map(function (entry) {
@@ -1369,7 +1377,7 @@
     else if (!contextFields) message = '<p class="note">' + esc(t(unshown ? "tc_context_shape_note" : (fields.length ? "tc_no_recorded_checkpoint" : "tc_no_recorded_context_execution_state_and"))) + '</p>';
     return heading + message + (fields.length ? '<dl class="kv wide">' + fields.join("") + '</dl>' : '') +
       '<p class="note">' + esc(t("tc_reading_this_record_does_not_verify_an_e")) + '</p>' +
-      fullRecord(task) + '</section>' + taskTiming(data.task_timing, false) + taskTokenUsage(data.token_usage, data.task_input_tokens, data.task_timing);
+      fullRecord(task) + '</section>' + taskTiming(data.task_timing) + taskTokenUsage(data.token_usage, data.task_input_tokens, data.task_timing);
   }
 
   function fullRecord(task) {

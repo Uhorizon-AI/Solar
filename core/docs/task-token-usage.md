@@ -126,7 +126,7 @@ assigning a cached version to a replaced binary.
 Tasks show known input and output subtotals as `input → output` below the creation timestamp in the task list’s When column and immediately
 in the detail. Coverage, individual attempts, cache, reasoning and original
 evidence remain under Measurement details. Distinct provider/model/CLI groups
-remain separate. Unmeasured list entries are blank; missing metrics within a measured group use a dash, never zero. Task details omit the token section when no attempt was recorded. For tasks without an information wait, the same When cell shows the latest recorded run duration when known, independently of token availability. Its tooltip identifies the last run and any timestamp-derived approximation; a newer unknown or reconciled duration stays blank rather than reusing an older value.
+remain separate. Unmeasured list entries are blank; missing metrics within a measured group use a dash, never zero. Task details omit the token section when no attempt was recorded. For tasks without an information wait, the same When cell shows the latest recorded run duration when known, independently of token availability. Its tooltip labels the value as the last run; a newer unknown or reconciled duration stays blank rather than reusing an older value.
 
 Recent Runs show separate Input and Output columns matched by the audit router ID. They
 never repeat the complete task subtotal on every execution. At narrow widths, the labelled columns remain available in a keyboard-focusable horizontal scroll region. These read-only lists
@@ -147,8 +147,8 @@ reconciled durations remain excluded from averages. No missing provider is infer
 For a task that requested information, the console and MCP usage view show total
 elapsed time from the first activation, active execution time across activations,
 and time waiting for the person, from question creation to the accepted answer
-or closure. The task list shows only total elapsed time, with execution and reply
-wait in its tooltip. The task detail also shows time between activations.
+or closure. The task list shows only total elapsed time, with a Last run tooltip that also lists execution and reply
+wait. The task detail also shows time between activations.
 The phase durations use the existing UTC task events and input-wait timestamps
 with second-level precision. The detail shows the individual intervals and their
 source IDs. This trace also works for historical tasks whose input waits were
