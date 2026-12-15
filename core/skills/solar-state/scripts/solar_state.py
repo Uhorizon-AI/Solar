@@ -5661,13 +5661,22 @@ class Session(_ContinuationMixin):
             conn.execute("INSERT OR IGNORE INTO token_observations VALUES (?, ?, ?, ?, ?)",
                          (attempt_id, position, _now(), raw, digest))
 
-    def token_attempt_finish(self, attempt_id, token, status, capture_error=None):
+    def token_attempt_finish(self, attempt_id, token, status, capture_error=None, *, task_input=False):
         if status not in {"success", "failed", "timeout", "not_launched"}:
             raise FormatError("token_status_invalid")
+        refusal = None
         with _transaction(self.conn) as conn:
-            self._token_attempt_owner(conn, attempt_id, token)
+            attempt = self._token_attempt_owner(conn, attempt_id, token)
+            if task_input and status == "success":
+                try:
+                    self._task_input_measurement_provider(conn, attempt["task_id"], token)
+                except (ReviewInputsInvalid, ContinuationInvariantBroken) as exc:
+                    refusal = exc
+                    status = "failed"
             conn.execute("UPDATE token_attempts SET status = ?, finished_at = ?, capture_error = ? WHERE id = ?",
                          (status, _now(), capture_error, attempt_id))
+        if refusal is not None:
+            raise refusal
 
     def task_token_usage(self, task_id):
         """Read-only projection used by both Console and MCP, never a second ledger."""

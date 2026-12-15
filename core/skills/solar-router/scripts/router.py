@@ -1268,6 +1268,7 @@ def _run_task_input_provider(provider, prompt, state_home, identity):
             validate_provider()
             observer.capture_problem("unstructured_output")
             answer = run_strict_provider(provider, prompt, state_home)[0]
+        validate_provider()
         outcome = "success"
     except (TimeoutError, subprocess.TimeoutExpired):
         outcome = "timeout"

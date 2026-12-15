@@ -673,6 +673,7 @@ def test_a_meter_that_cannot_persist_rejected_counters_keeps_the_client_failure(
     ("start", False, False), ("start", True, False), ("start", False, True),
     ("prior_unrecorded", False, True), ("prior_unfinished", False, True),
     ("cancel_before_launch", True, False), ("cancel_before_accept", True, False),
+    ("cancel_recorded_before_accept", True, False), ("cancel_during_finish", True, False),
 ])
 def test_task_input_capture_failure_preserves_answer_only_for_current_owner(
         isolated_runtime, tmp_path, monkeypatch, stage, stale, priority):
@@ -736,7 +737,7 @@ def test_task_input_capture_failure_preserves_answer_only_for_current_owner(
 
             monkeypatch.setattr(st.Session, "token_attempt_finish", fail_first_close)
         monkeypatch.setattr(PROVIDERS["claude"], "run", fail_plain)
-    elif stage in {"cancel_before_launch", "cancel_before_accept"}:
+    elif stage.startswith("cancel_"):
         def cancel():
             with st.session() as store:
                 store.task_cancel(task)
@@ -746,8 +747,9 @@ def test_task_input_capture_failure_preserves_answer_only_for_current_owner(
                 cancel()
             raise sqlite3.OperationalError("fixture unavailable")
 
-        monkeypatch.setattr(st.Session, "token_attempt_start", unavailable)
-        if stage == "cancel_before_accept":
+        if stage in {"cancel_before_launch", "cancel_before_accept"}:
+            monkeypatch.setattr(st.Session, "token_attempt_start", unavailable)
+        if stage in {"cancel_before_accept", "cancel_recorded_before_accept"}:
             original_run = PROVIDERS["codex"].run
 
             def cancel_after_run(*args, **kwargs):
@@ -756,6 +758,14 @@ def test_task_input_capture_failure_preserves_answer_only_for_current_owner(
                 return answer
 
             monkeypatch.setattr(PROVIDERS["codex"], "run", cancel_after_run)
+        elif stage == "cancel_during_finish":
+            original_finish = st.Session.token_attempt_finish
+
+            def cancel_at_finish(self, *args, **kwargs):
+                cancel()
+                return original_finish(self, *args, **kwargs)
+
+            monkeypatch.setattr(st.Session, "token_attempt_finish", cancel_at_finish)
     else:
         write = {"start": "token_attempt_start", "observe": "token_observe", "finish": "token_attempt_finish"}
         monkeypatch.setattr(st.Session, write[stage], fail_write)
@@ -768,11 +778,19 @@ def test_task_input_capture_failure_preserves_answer_only_for_current_owner(
     if stale:
         assert result["status"] == "failed"
         assert not result["reply_text"]
-        if stage in {"cancel_before_launch", "cancel_before_accept"}:
-            assert launched.exists() == (stage == "cancel_before_accept")
+        if stage.startswith("cancel_"):
+            assert launched.exists() == (stage != "cancel_before_launch")
             with st.read_session() as store:
                 assert store.cancellation_requested(task)
-                assert not store.task_token_usage(task)["attempts"]
+                usage = store.task_token_usage(task)
+            assert not usage["subtotals"]
+            if stage in {"cancel_before_launch", "cancel_before_accept"}:
+                assert not usage["attempts"]
+            else:
+                attempt, = usage["attempts"]
+                assert attempt["status"] == "failed"
+                assert attempt["finished_at"]
+                assert attempt["metrics"]["input_tokens"] is None
     else:
         assert result["status"] == "success", result
         assert result["provider_used"] == "codex"

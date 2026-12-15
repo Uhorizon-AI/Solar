@@ -95,6 +95,8 @@ def run(provider, cmd, *, cwd, env, timeout, observer, before_launch=None):
     The supervisor retains its reservation until all that group's descendants are gone.
     """
     deadline = time.monotonic() + timeout
+    if before_launch is not None:
+        before_launch()
     try:
         version = subprocess.run([cmd[0], '--version'], capture_output=True, text=True,
                                  timeout=min(5, max(.01, timeout)), env=env, cwd=cwd)
@@ -296,7 +298,9 @@ class StateObserver:
             return True
         try:
             with self.state.session() as store:
-                store.token_attempt_finish(self.id, self.token, status if self.started or launch_unconfirmed else 'not_launched', self.problem)
+                kwargs = {"task_input": True} if self.task_input else {}
+                final_status = status if self.started or launch_unconfirmed else 'not_launched'
+                store.token_attempt_finish(self.id, self.token, final_status, self.problem, **kwargs)
         except Exception as exc:
             self._persistence_failed(exc)
             return False
