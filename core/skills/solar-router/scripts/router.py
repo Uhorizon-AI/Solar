@@ -14,6 +14,8 @@ Architecture: thin dispatcher + decision extraction.
 import datetime
 import json
 import os
+import shlex
+import sqlite3
 import pathlib
 import re
 import subprocess
@@ -1228,13 +1230,72 @@ def _grant(state_home: Optional[str]) -> tuple:
     return (state_home,) if state_home else ()
 
 
-def run_with_fallback(prompt: str, state_home: Optional[str] = None) -> tuple:
+def _task_input_provider(identity, provider=None):
+    """Check execution authority even when telemetry cannot write an attempt."""
+    try:
+        with solar_state.read_session() as store:
+            pinned = store.task_input_measurement_provider(identity["task_id"], identity["token"])
+    except (OSError, sqlite3.Error, solar_state.StateBusy, solar_state.StateUnavailable) as exc:
+        raise solar_state.ReviewInputsInvalid("task input reservation could not be verified") from exc
+    if provider and pinned and provider != pinned:
+        raise solar_state.ReviewInputsInvalid("task input provider mismatch")
+    return pinned
+
+
+def _run_task_input_provider(provider, prompt, state_home, identity):
+    from ask_metering import StateObserver, output_flags
+
+    adapter = PROVIDERS[provider]
+    # Custom commands keep their output contract unless they explicitly opt into structured events.
+    override = os.getenv(f"SOLAR_ROUTER_{provider.upper()}_CMD") or os.getenv(f"SOLAR_AI_{provider.upper()}_CMD")
+    structured = provider in solar_state.VERIFIED_PROFILES["ask_readonly_v1"] and (
+        not override or all(flag in shlex.split(override) for flag in output_flags(provider)))
+    observer = StateObserver(solar_state, identity["task_id"], identity["token"],
+                             identity["router_id"], provider, task_input=True,
+                             record=not identity.get("attempt_close_failed"))
+    if identity.get("unrecorded_attempt"):
+        observer.capture_problem("prior_attempt_unrecorded")
+    if observer.id is None:
+        identity["unrecorded_attempt"] = True
+    outcome = "failed"
+    def validate_provider():
+        _task_input_provider(identity, provider)
+
+    try:
+        if structured:
+            answer = adapter.run(prompt, state_home=state_home, observer=observer, before_launch=validate_provider)
+        else:
+            validate_provider()
+            observer.capture_problem("unstructured_output")
+            answer = run_strict_provider(provider, prompt, state_home)[0]
+        validate_provider()
+        outcome = "success"
+    except (TimeoutError, subprocess.TimeoutExpired):
+        outcome = "timeout"
+        raise
+    finally:
+        if not observer.finish(outcome, launch_unconfirmed=not structured):
+            # Leave this evidence unfinished and carry on without recording more
+            # attempts rather than competing for the outstanding ledger entry.
+            identity["attempt_close_failed"] = True
+    validate_provider()
+    return answer
+
+
+def run_with_fallback(prompt: str, state_home: Optional[str] = None, *, task_input_run=None) -> tuple:
+    from ask_metering import CaptureError
+
     providers = _provider_priority()
     last_error: Optional[Exception] = None
     for name in providers:
         try:
+            if task_input_run is not None:
+                return _run_task_input_provider(name, prompt, state_home, task_input_run), name
             output = PROVIDERS[name].run(prompt, state_home=state_home) if state_home else PROVIDERS[name].run(prompt)
             return output, name
+        except (CaptureError, solar_state.StaleToken, solar_state.ReviewInputsInvalid,
+                solar_state.ContinuationInvariantBroken):
+            raise
         except StateHomeError as exc:
             if exc.code != "state_home_unsupported_provider":
                 raise  # the home itself is unusable: another client would not fix it
@@ -1301,6 +1362,7 @@ def _failed_after_audit(
     error: str,
     provider_used: Any = None,
     prompt_chars: int = 0,
+    task_id: Optional[str] = None,
 ) -> Dict[str, Any]:
     audit_log(
         router_id,
@@ -1311,7 +1373,7 @@ def _failed_after_audit(
         provider=provider_used,
         duration_ms=int((time.monotonic() - t_start) * 1000),
         prompt_chars=prompt_chars,
-        **UNMETERED_INTERACTIVE,
+        **({"task_id": task_id} if task_id is not None else UNMETERED_INTERACTIVE),
     )
     return _failed(request_id, error_code, error, provider_used)
 
@@ -1737,12 +1799,26 @@ def _route(raw: str, state_home: Optional[str] = None) -> Dict[str, Any]:
     if channel not in VALID_CHANNELS:
         channel = "other"
 
+    task_input_run = payload.get("task_input_run")
+    if "task_input_run" in payload:
+        try:
+            if (not isinstance(task_input_run, dict) or set(task_input_run) != {"task_id", "token"}
+                    or channel != "async-task" or mode != "direct_only"):
+                raise ValueError("invalid task input execution")
+            pinned = _task_input_provider(task_input_run, provider_override)
+            provider_override = pinned or provider_override
+            task_input_run["router_id"] = router_id
+        except (ValueError, solar_state.StateError):
+            return _failed(request_id, "task_input_measurement_invalid", "Invalid task input execution")
+
     conversation_id = conversation_key(session_id, user_id)
     conv_path = conversation_file(conversation_id)
 
     t_start = time.monotonic()
     metadata = payload.get("metadata") or {}
-    audit_log(router_id, "start", request_id=request_id, user_id=user_id, channel=channel, mode=mode, metadata=metadata)
+    audit_task = {"task_id": task_input_run["task_id"]} if task_input_run else {}
+    audit_log(router_id, "start", request_id=request_id, user_id=user_id, channel=channel, mode=mode,
+              metadata=metadata, **audit_task)
 
     if mode == "async_only" and not async_tasks_enabled():
         return _failed_after_audit(
@@ -1751,6 +1827,7 @@ def _route(raw: str, state_home: Optional[str] = None) -> Dict[str, Any]:
             request_id,
             "async_tasks_disabled",
             "async-tasks feature not enabled in SOLAR_SYSTEM_FEATURES",
+            **audit_task,
         )
 
     jit_context = resolve_jit_context(metadata) if metadata else None
@@ -1773,8 +1850,13 @@ def _route(raw: str, state_home: Optional[str] = None) -> Dict[str, Any]:
 
     provider_used: Optional[str] = None
     try:
-        if provider_override:
+        if task_input_run is not None and provider_override:
+            ai_output = _run_task_input_provider(provider_override, prompt, state_home, task_input_run)
+            provider_used = provider_override
+        elif provider_override:
             ai_output, provider_used = run_strict_provider(provider_override, prompt, *_grant(state_home))
+        elif task_input_run is not None:
+            ai_output, provider_used = run_with_fallback(prompt, state_home, task_input_run=task_input_run)
         else:
             ai_output, provider_used = run_with_fallback(prompt, *_grant(state_home))
     except UnsupportedProviderPriorityError as exc:
@@ -1785,11 +1867,11 @@ def _route(raw: str, state_home: Optional[str] = None) -> Dict[str, Any]:
             "invalid_provider_priority",
             str(exc),
             provider_used,
-            prompt_chars=len(prompt),
+            prompt_chars=len(prompt), **audit_task,
         )
     except StateHomeError as exc:
         return _failed_after_audit(
-            router_id, t_start, request_id, exc.code, str(exc), provider_used, prompt_chars=len(prompt),
+            router_id, t_start, request_id, exc.code, str(exc), provider_used, prompt_chars=len(prompt), **audit_task,
         )
     except Exception as exc:
         if provider_override:
@@ -1800,7 +1882,7 @@ def _route(raw: str, state_home: Optional[str] = None) -> Dict[str, Any]:
                 "provider_locked_failed",
                 str(exc),
                 provider_used,
-                prompt_chars=len(prompt),
+                prompt_chars=len(prompt), **audit_task,
             )
         return _failed_after_audit(
             router_id,
@@ -1809,7 +1891,7 @@ def _route(raw: str, state_home: Optional[str] = None) -> Dict[str, Any]:
             "all_providers_failed",
             str(exc),
             provider_used,
-            prompt_chars=len(prompt),
+            prompt_chars=len(prompt), **audit_task,
         )
 
     decision, reply_text = resolve_decision(
@@ -1839,7 +1921,7 @@ def _route(raw: str, state_home: Optional[str] = None) -> Dict[str, Any]:
         jit_generated=bool(jit_context and jit_context.get("jit_generated")),
         history_turns=len(recent) // 2,
         summary_used=summary is not None,
-        **UNMETERED_INTERACTIVE,
+        **(audit_task or UNMETERED_INTERACTIVE),
         summary_updated=new_summary is not None,
         **material_audit_fields(
             text=text,

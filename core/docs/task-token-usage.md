@@ -1,8 +1,10 @@
 # Token usage for router executions
 
 Solar records the token counters reported by each provider CLI for every
-task-bound router execution: asynchronous questions (`ask_readonly_v1`) and
-repository or text reviews (`repository_readonly_v1`, `text_only_review_v1`).
+task-bound execution that uses a metered route: asynchronous questions
+(`ask_readonly_v1`), repository or text reviews (`repository_readonly_v1`,
+`text_only_review_v1`), and ordinary provider-backed tasks that can request
+information and use a supported structured CLI command.
 Questions stream the client's events; reviews record the counters of the
 client's final record, which their fixed launch already returns. Interactive
 replies have no task identity, so they are not metered; their audit `end` row
@@ -124,7 +126,7 @@ assigning a cached version to a replaced binary.
 Tasks show known input and output subtotals as `input → output` below the creation timestamp in the task list’s When column and immediately
 in the detail. Coverage, individual attempts, cache, reasoning and original
 evidence remain under Measurement details. Distinct provider/model/CLI groups
-remain separate. Unmeasured list entries are blank; missing metrics within a measured group use a dash, never zero. Task details explain unavailable measurements. The same When cell shows the latest recorded run duration when known, independently of token availability. Its tooltip identifies the last run and any timestamp-derived approximation; a newer unknown or reconciled duration stays blank rather than reusing an older value.
+remain separate. Unmeasured list entries are blank; missing metrics within a measured group use a dash, never zero. Task details omit the token section when no attempt was recorded. For tasks without an information wait, the same When cell shows the latest recorded run duration when known, independently of token availability. Its tooltip labels the value as the last run; a newer unknown or reconciled duration stays blank rather than reusing an older value.
 
 Recent Runs show separate Input and Output columns matched by the audit router ID. They
 never repeat the complete task subtotal on every execution. At narrow widths, the labelled columns remain available in a keyboard-focusable horizontal scroll region. These read-only lists
@@ -141,3 +143,24 @@ The provider breakdown assigns missing provider identities to `other`. The chann
 breakdown uses its existing unknown-channel identity `other`. Both place this row
 last and include every end event once in their counts, including reconciled events;
 reconciled durations remain excluded from averages. No missing provider is inferred.
+
+For a one-off task eligible to request information, the console and MCP usage
+view show elapsed time from the first activation to the recorded stop, whether
+the task completes, fails, or is cancelled. Active time includes work that
+continues until cancellation is confirmed. Reply wait runs from question
+creation to the accepted answer or closure. The task list shows only total elapsed time, with a Last run tooltip that also lists execution and reply
+wait. The task detail also shows time between activations.
+The phase durations use the existing UTC task events and input-wait timestamps
+with second-level precision. The detail shows the individual intervals and their
+source IDs. This trace also works for historical tasks whose input waits were
+recorded before metering. Missing historical token counters are not estimated.
+
+For these ordinary tasks, the router proves the current reservation and uses the
+normal provider command and permission mode with structured output. An overridden
+command keeps its original output mode unless it already declares the structured
+flags. The console displays the task's input/output consumption when each
+activation has compatible terminal counters from one provider and CLI version.
+A recorded terminal counter still contributes if the task ended by cancellation
+or Solar discarded the answer. If the provider did not emit complete counters,
+the list leaves the token total blank. The original measurements remain in
+Measurement details.

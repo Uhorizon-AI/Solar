@@ -107,6 +107,7 @@ if [[ -z "$MODE" ]]; then
 d=json.load(sys.stdin); w=sys.argv[1]
 if w=="status": print(d["status"])
 elif w=="body": sys.stdout.write(d.get("body") or "")
+elif w=="input_chat": print(d.get("input_chat_id") or "")
 else:
     v=d["fields"].get(sys.argv[2]); print("" if v is None else v)' "$@"
   }
@@ -192,7 +193,10 @@ if [[ -f "$SECRETS_LOADER" ]]; then
 fi
 
 ORIGIN_CHAT=""
-[[ -z "$MODE" ]] && ORIGIN_CHAT=$(task_field "$TASK_ID" "origin_chat_id")
+if [[ -z "$MODE" ]]; then
+  ORIGIN_CHAT=$(snap input_chat)
+  [[ -n "$ORIGIN_CHAT" ]] || ORIGIN_CHAT=$(task_field "$TASK_ID" "origin_chat_id")
+fi
 CHAT_ID="${ORIGIN_CHAT:-${TELEGRAM_CHAT_ID:-}}"
 
 PROFILE="$SUN_DIR/preferences/profile.md"

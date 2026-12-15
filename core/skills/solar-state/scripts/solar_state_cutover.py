@@ -603,7 +603,7 @@ def _check_migrated_base(base: Path, cut: Optional["st.Cutover"] = None,
         tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
         missing = {"tasks", "task_links", "task_events", "audit", "audit_source", "continuity",
                    "delegation_events", "delegation_streams", "subtask_plans",
-                   "cancellation_requests", "statuses", "transitions", *ASYNC_TABLES} - tables
+                   "cancellation_requests", "statuses", "transitions", "task_input_questions", *ASYNC_TABLES} - tables
         if missing:
             raise CutoverRefused(f"the base is missing tables: {', '.join(sorted(missing))}")
         problems = _check_async_records(conn, initial=upgraded is not None and upgraded["from_version"] < 6)

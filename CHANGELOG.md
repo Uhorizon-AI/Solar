@@ -6,6 +6,9 @@ The format is based on Keep a Changelog.
 
 ## [Unreleased]
 
+### Added
+- Task input (#214): an ordinary delegated agent task can ask for missing information on Telegram, retain a checkpoint, and resume through the normal supervisor when it receives a direct reply. Existing proposal and run approval gates remain in force. Schema v13 adds durable input waits and reply deduplication. Solar records provider-reported input and output tokens across activations and shows elapsed, active and reply-wait time with traceable intervals.
+
 ### Fixed
 - CLI and tasks (#184, #212): `solar approve --pending` lists live run authorizations alongside continuation decisions with IDs, known deadlines and confirmation commands. Recurring tasks can be listed before their next wait starts. Task queries and the console identify expired waits until the worker processes them while keeping their stored status `queued`.
 

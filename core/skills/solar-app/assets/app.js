@@ -21,10 +21,16 @@
       copy: "Copy", copied: "Copied", copy_failed: "Copy failed",
       usage_technical: "Measurement details",
       duration_timestamps: "Approximate duration calculated from recorded start and end times",
-      task_run_duration: "Last recorded run duration",
-      usage_no_counts: "Tokens: not available",
-      usage_scope: "CLI-reported tokens from Solar task executions (questions and reviews). Interactive replies and other client activity are not observed.",
-      usage_empty: "No token data recorded for this task.",
+      task_run_duration: "Last run",
+      task_elapsed: "Total elapsed",
+      task_active: "Active execution",
+      task_execution_short: "Execution",
+      task_waiting_short: "Waiting",
+      task_input_waiting: "Waiting for a reply",
+      task_other_time: "Other time",
+      task_timing_details: "Recorded timings",
+      task_timing_open: "In progress",
+      usage_scope: "CLI-reported tokens from Solar task executions (questions, reviews, and supported tasks that can request input). Interactive replies and other client activity are not observed.",
       usage_native: "Categories follow each CLI. Cache or reasoning may be included in other counts; no combined total or subscription price is inferred.",
       usage_attempt: "Attempt",
       usage_execution: "Execution",
@@ -53,6 +59,8 @@
       usage_reason_observation_rejected: "Measurement exceeded validation limits",
       usage_reason_event_too_large: "An intermediate event exceeded capture limits",
       usage_reason_persistence_failed: "Measurement could not be saved",
+      usage_reason_unstructured_output: "Provider used plain output",
+      usage_reason_prior_attempt_unrecorded: "A previous provider attempt could not be recorded",
       usage_reason_malformed_event: "An invalid measurement event was received",
       usage_reason_unknown_event_shape: "An unrecognized measurement event was received",
       usage_reason_cli_timeout: "CLI execution timed out",
@@ -228,10 +236,16 @@
       copy: "Copy", copied: "Copiado", copy_failed: "No se pudo copiar",
       usage_technical: "Detalles de medición",
       duration_timestamps: "Duración aproximada calculada a partir del inicio y fin registrados",
-      task_run_duration: "Duración de la última ejecución registrada",
-      usage_no_counts: "Tokens: sin datos",
-      usage_scope: "Tokens informados por los CLI en las ejecuciones de tareas de Solar (preguntas y revisiones). Las respuestas interactivas y la actividad fuera de Solar no se observan.",
-      usage_empty: "No hay datos de tokens registrados para esta tarea.",
+      task_run_duration: "Última ejecución",
+      task_elapsed: "Tiempo total",
+      task_active: "Ejecución activa",
+      task_execution_short: "Ejecución",
+      task_waiting_short: "Espera",
+      task_input_waiting: "Espera de respuesta",
+      task_other_time: "Otro tiempo",
+      task_timing_details: "Tiempos registrados",
+      task_timing_open: "En curso",
+      usage_scope: "Tokens informados por los CLI en las ejecuciones de tareas de Solar (preguntas, revisiones y tareas compatibles que pueden pedir información). Las respuestas interactivas y la actividad fuera de Solar no se observan.",
       usage_native: "Las categorías siguen a cada CLI. Caché o razonamiento pueden estar incluidos en otros contadores; no se deduce un total combinado ni precio de suscripción.",
       usage_attempt: "Intento",
       usage_execution: "Ejecución",
@@ -260,6 +274,8 @@
       usage_reason_observation_rejected: "La medición superó los límites de validación",
       usage_reason_event_too_large: "Un evento intermedio superó los límites de captura",
       usage_reason_persistence_failed: "No se pudo guardar la medición",
+      usage_reason_unstructured_output: "El proveedor usó una salida sin estructura",
+      usage_reason_prior_attempt_unrecorded: "No se pudo registrar un intento anterior del proveedor",
       usage_reason_malformed_event: "Se recibió un evento de medición inválido",
       usage_reason_unknown_event_shape: "Se recibió un evento de medición no reconocido",
       usage_reason_cli_timeout: "El CLI agotó el tiempo de ejecución",
@@ -588,12 +604,15 @@
     if (!date) return t("no_data");
     return date.toLocaleDateString(LANG === "es" ? "es-ES" : "en-GB", { day: "numeric", month: "short", year: "numeric", timeZone: TZ });
   }
-  function dur(value) {
+  function dur(value, compact) {
     if (value == null || value === "") return "—";
     var v = Number(value);
     if (!isFinite(v)) return "—";
     if (v < 1000) return Math.round(v) + " ms";
-    if (v < 60000) return decimal((v / 1000).toFixed(1)) + " s";
+    if (v < 60000) {
+      var seconds = (v / 1000).toFixed(1);
+      return decimal(compact ? Number(seconds) : seconds) + " s";
+    }
     if (v < 3600000) return Math.floor(v / 60000) + " min " + Math.round((v % 60000) / 1000) + " s";
     if (v < 86400000) return Math.floor(v / 3600000) + " h " + Math.round((v % 3600000) / 60000) + " min";
     return decimal((v / 86400000).toFixed(1)) + " d";
@@ -1079,8 +1098,9 @@
         (task.approval_digest_mismatch ? ' <span class="pill warn">⚠ ' + esc(t("not_approved")) + "</span>" : "") + "</div></div>" +
         '<div class="' + (task.provider ? "" : "note") + '">' + esc(task.provider || t("no_provider")) + "</div>" +
         '<div class="opt ' + (task.channel ? "" : "note") + '">' + esc(channelLabel(task.channel)) + "</div>" +
-        '<div class="task-when note">' + esc(fmt(task.created_at)) + tokenGroups(task.token_groups, true) +
-        (task.duration_ms == null ? "" : '<div class="task-run-duration" title="' + esc(t("task_run_duration") + (task.duration_source === "timestamps" ? " · " + t("duration_timestamps") : "")) + '">' + esc(dur(task.duration_ms)) + '</div>') + '</div>' +
+        '<div class="task-when note">' + esc(fmt(task.created_at)) + (task.task_input_tokens ? taskInputTokens(task.task_input_tokens) :
+          task.task_timing ? "" : tokenGroups(task.token_groups, true)) +
+        taskRunDuration(task) + '</div>' +
         '<div class="opt req" title="' + esc(t("col_requester")) + ": " + t("gap") + '"></div></div>';
     });
     var selected = ui.task ? byId[ui.task] : null;
@@ -1213,13 +1233,55 @@
     }).join("");
   }
 
-  function taskTokenUsage(usage) {
+  function taskInputTokens(tokens) {
+    var input = tokens.input_tokens, output = tokens.output_tokens;
+    if (input == null || output == null) return "";
+    var title = t("usage_input_tokens") + " → " + t("usage_output_tokens");
+    return '<div class="token-summary compact" title="' + esc(title) + '">' +
+      esc(nf(input) + " → " + nf(output)) + '</div>';
+  }
+
+  function taskRunDuration(task) {
+    var timing = task.task_timing;
+    var duration = timing ? timing.elapsed_ms : task.duration_ms;
+    if (duration == null) return "";
+    var value = dur(duration, true);
+    var tooltip = t("task_run_duration") + ": " + value;
+    if (timing && timing.has_wait !== false && timing.active_ms != null && timing.waiting_ms != null) {
+      tooltip += "\n" + t("task_execution_short") + ": " + dur(timing.active_ms, true) +
+        "\n" + t("task_waiting_short") + ": " + dur(timing.waiting_ms, true);
+    }
+    return '<div class="task-run-duration" title="' + esc(tooltip) + '">' + esc(value) + '</div>';
+  }
+
+  function taskTiming(timing) {
+    if (!timing) return "";
+    var fields = [["task_elapsed", "elapsed_ms"], ["task_active", "active_ms"], ["task_input_waiting", "waiting_ms"]];
+    if (timing.other_ms) fields.push(["task_other_time", "other_ms"]);
+    var rows = fields.map(function (entry) {
+      return t(entry[0]) + " " + dur(timing[entry[1]]);
+    });
+    function intervals(label, records) {
+      return (records || []).map(function (row, index) {
+        return '<li>' + esc(t(label) + " " + (index + 1) + " · " + fmt(row.started_at, true) + " → " +
+          (row.ended_at ? fmt(row.ended_at, true) : t("task_timing_open")) + " · " + dur(row.duration_ms) +
+          (row.question_id != null ? " · #" + row.question_id :
+            " · #" + row.start_event + (row.end_event == null ? "" : " → #" + row.end_event))) + '</li>';
+      }).join("");
+    }
+    return '<section><h3>' + esc(t("task_timing_details")) + '</h3><p>' + esc(rows.join(" · ")) +
+      '</p><details><summary>' + esc(t("duration_timestamps")) + '</summary><ul>' +
+      intervals("task_active", timing.runs) + intervals("task_input_waiting", timing.waits) +
+      '</ul></details></section>';
+  }
+
+  function taskTokenUsage(usage, total, timing) {
     usage = asObject(usage);
     var attempts = usage.attempts || [];
+    if (!attempts.length) return "";
     var metrics = ["input_tokens", "output_tokens", "cache_read_tokens", "cache_write_tokens", "reasoning_tokens"];
     var html = '<section class="token-usage" aria-label="' + esc(t("usage_title")) + '"><h3>' + esc(t("usage_title")) + '</h3>';
     html += '<p class="note">' + esc(t("usage_scope")) + '</p>';
-    if (!attempts.length) return html + '<p class="note">' + esc(t("usage_empty")) + '</p></section>';
     function counters(values) {
       return '<dl class="kv wide">' + metrics.map(function (key) {
         var value = asObject(values)[key];
@@ -1227,7 +1289,7 @@
           esc(value == null ? t("usage_not_available") : String(value)) + '</dd>';
       }).join("") + '</dl>';
     }
-    html += (tokenGroups(usage.subtotals, false) || '<p class="note">' + esc(t("usage_no_counts")) + '</p>') + '<details class="token-technical"><summary>' + esc(t("usage_technical")) + '</summary>';
+    html += (total ? taskInputTokens(total) : timing ? "" : tokenGroups(usage.subtotals, false)) + '<details class="token-technical"><summary>' + esc(t("usage_technical")) + '</summary>';
     html += '<p class="note">' + esc(t("usage_native")) + '</p><dl class="kv wide">';
     metrics.forEach(function (key) {
       var c = asObject(asObject(usage.coverage)[key]);
@@ -1315,7 +1377,7 @@
     else if (!contextFields) message = '<p class="note">' + esc(t(unshown ? "tc_context_shape_note" : (fields.length ? "tc_no_recorded_checkpoint" : "tc_no_recorded_context_execution_state_and"))) + '</p>';
     return heading + message + (fields.length ? '<dl class="kv wide">' + fields.join("") + '</dl>' : '') +
       '<p class="note">' + esc(t("tc_reading_this_record_does_not_verify_an_e")) + '</p>' +
-      fullRecord(task) + '</section>' + taskTokenUsage(data.token_usage);
+      fullRecord(task) + '</section>' + taskTiming(data.task_timing) + taskTokenUsage(data.token_usage, data.task_input_tokens, data.task_timing);
   }
 
   function fullRecord(task) {

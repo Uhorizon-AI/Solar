@@ -209,7 +209,7 @@ class ConsoleUiTests(unittest.TestCase):
         js = (ASSETS / "app.js").read_text(encoding="utf-8")
         lines = [line.strip() for line in js.splitlines() if line.strip().startswith("usage_scope:")]
         self.assertEqual(len(lines), 2)  # one per language; the phrase must sit in the key, not anywhere
-        for line, text in zip(lines, ("task executions (questions and reviews)", "ejecuciones de tareas de Solar (preguntas y revisiones)")):
+        for line, text in zip(lines, ("task executions (questions, reviews, and supported tasks that can request input)", "ejecuciones de tareas de Solar (preguntas, revisiones y tareas compatibles que pueden pedir información)")):
             self.assertIn(text, line)
         self.assertNotIn("async questions only", js)
 
@@ -1239,8 +1239,8 @@ async function settled() {
   view = page.els.health.innerHTML;
   need(view, 'class="task-when note"', "When is not an optional cell hidden on mobile");
   need(view, "0 → 5", "zero input is a measurement, not absence");
-  need(view, "3 min 20 s", "When includes known duration");
-  need(view, "Last recorded run duration", "task duration describes the last run");
+  need(view, 'class="task-run-duration" title="Last run: 3 min 20 s">3 min 20 s</div>',
+    "a run without a breakdown has a one-line tooltip");
   page = await open(fixture([mk("partial", "completed", { token_groups: [tokenGroup(null, 5, 1, 2)], duration_ms: 0 })]));
   page.click({ "data-filter": "all" });
   view = page.els.health.innerHTML;
@@ -1250,6 +1250,67 @@ async function settled() {
   page.click({ "data-filter": "all" });
   lack(page.els.health.innerHTML, 'class="token-summary compact"', "no token placeholder without measurements");
   lack(page.els.health.innerHTML, 'class="task-run-duration"', "no duration placeholder without recorded time");
+
+  const taskTiming = { elapsed_ms: 49000, active_ms: 16000, waiting_ms: 32000, other_ms: 1000 };
+  page = await open(fixture([
+    mk("resumed", "completed", { task_timing: taskTiming, task_input_tokens: { input_tokens: 42237, output_tokens: 1302 } }),
+    mk("historical", "completed", { task_timing: taskTiming }),
+  ]));
+  page.click({ "data-filter": "all" });
+  view = page.els.health.innerHTML;
+  need(view, "42,237 → 1,302", "resumed task uses the standard token separators");
+  need(view, 'class="task-run-duration" title="Last run: 49 s\nExecution: 16 s\nWaiting: 32 s">49 s</div>',
+    "the row shows only elapsed time, with active and waiting times on hover");
+  lack(view, "Total elapsed", "no redundant label in the task list");
+  lack(view, "Active execution", "no breakdown line in the task list");
+  lack(view, "Waiting for a reply", "no wait line in the task list");
+  lack(view, "Token counts unavailable", "historical task has no token placeholder");
+  if ((view.match(/class="token-summary compact"/g) || []).length !== 1) {
+    throw new Error("only the measured task renders tokens");
+  }
+
+  page = await open(fixture([
+    mk("resumed", "completed", { task_timing: taskTiming, task_input_tokens: { input_tokens: 42237, output_tokens: 1302 } }),
+    mk("ordinary", "completed", { token_groups: [tokenGroup(74662, 8532)], duration_ms: 148000 }),
+  ]), { language: "es" });
+  page.click({ "data-filter": "all" });
+  view = page.els.health.innerHTML;
+  need(view, "42.237 → 1.302", "resumed token totals use the Spanish separator");
+  need(view, "74.662 → 8.532", "ordinary token totals use the same Spanish separator");
+  need(view, 'title="Última ejecución: 49 s\nEjecución: 16 s\nEspera: 32 s">49 s</div>', "breakdown is localized");
+  need(view, 'title="Última ejecución: 2 min 28 s">2 min 28 s</div>', "one-line tooltip is localized");
+
+  page = await open(fixture([
+    mk("cancelled-without-wait", "cancelled", {
+      task_timing: { elapsed_ms: 28000, active_ms: 28000, waiting_ms: 0, other_ms: 0, has_wait: false },
+      task_input_tokens: { input_tokens: 40, output_tokens: 8 },
+    }),
+  ]));
+  page.click({ "data-filter": "all" });
+  view = page.els.health.innerHTML;
+  need(view, 'class="task-run-duration" title="Last run: 28 s">28 s</div>',
+    "a cancellation without an information wait shows the elapsed time alone");
+  need(view, "40 → 8", "a cancelled task can show reported consumption");
+
+  const partialResumed = Object.assign({}, curated, {
+    task_timing: Object.assign({}, taskTiming, { runs: [
+      { started_at: "2026-10-24T10:00:00Z", duration_ms: 3000, start_event: 1 },
+      { started_at: "2026-10-24T10:01:00Z", duration_ms: 6000, start_event: 3 },
+    ] }),
+    token_usage: {
+      subtotals: [tokenGroup(3, 5)],
+      attempts: curated.token_usage.attempts.slice(0, 1),
+    },
+  });
+  page = boot(detailRoutes({ "/api/console/task-detail?task_id=err-1": { body: partialResumed } }));
+  await settled();
+  page.click({ "data-screen": "tareas" });
+  await settled();
+  view = page.els.health.innerHTML;
+  need(view, "Recorded timings", "resumed detail shows the two activations");
+  need(view, "Other time 1.0 s", "the additional time stays traceable in the detail");
+  need(view, "Original measurement evidence", "measured activation remains in the technical trace");
+  lack(view, 'class="token-summary', "a subtotal with missing activations does not appear as a task total");
 
   const execData = { total: 3, by_status: { success: 3 },
     providers: [{ provider: "codex", n: 2, avg_duration_ms: 200000 }, { provider: "other", n: 1, avg_duration_ms: null }],

@@ -1279,8 +1279,11 @@ cp "$CORE_ROOT/tests/support/cutover_stub.py" "$TMP/trapped-cutover.py"
 chmod +x "$TMP/trapped-launch.sh" "$TMP/trapped-cutover.py"
 : >"$TRAP_LOG"
 trap_head_before="$(git -C "$TRAP_GLOBAL" rev-parse HEAD)"
+# Capture the unmodified historical updater in a file. Bash 3.2 can interrupt
+# its banner writes to a pipe when the identity process substitution exits.
+trap_output="$TMP/trapped-old-update.log"
 set +e
-trap_out="$(
+(
   unset SOLAR_ROOT SOLAR_CLIENT_GLOBAL_INSTALL_OVERRIDE
   SOLAR_RUNTIME_ROOT="$TRAP_RT" \
   SOLAR_CLIENT_STATE_PY="$CORE_ROOT/skills/solar-state/scripts/solar_state.py" \
@@ -1288,20 +1291,20 @@ trap_out="$(
   SOLAR_CLIENT_LAUNCHAGENT_STATUS_OVERRIDE=ok \
   SOLAR_CLIENT_RUNNING_SERVICES_OVERRIDE=none \
   bash "$TRAP_GLOBAL/core/skills/solar-client/scripts/client_update.sh" \
-    --workspace "$TRAP_WS" --ref v0.0.2 --yes 2>&1
-)"
+    --workspace "$TRAP_WS" --ref v0.0.2 --yes
+) >"$trap_output" 2>&1
 trap_ec=$?
 set -e
 assert_ok "old portable updater exits non-zero" test "$trap_ec" -ne 0
-assert_ok "old portable updater treats the bundle as the install" grep -q 'mode=bundle-core' <<<"$trap_out"
-if ! grep -q 'mode=bundle-core' <<<"$trap_out"; then printf '%s\n' "$trap_out" >&2; fi
+assert_ok "old portable updater treats the bundle as the install" grep -Fq 'mode=bundle-core' "$trap_output"
+if ! grep -Fq 'mode=bundle-core' "$trap_output"; then cat "$trap_output" >&2; fi
 trap_bundle_abs="$(python3 -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "$TRAP_WS/.solar/bundle")"
-assert_ok "old portable updater names the bundle" grep -q "SOLAR_ROOT=$trap_bundle_abs" <<<"$trap_out"
+assert_ok "old portable updater names the bundle" grep -Fq "SOLAR_ROOT=$trap_bundle_abs" "$trap_output"
 assert_ok "old portable updater does not move the global install" \
   bash -c 'test "$(git -C "$1" rev-parse HEAD)" = "$2"' _ "$TRAP_GLOBAL" "$trap_head_before"
 assert_ok "old portable updater leaves the global marker" grep -qx 'OLD' "$TRAP_GLOBAL/core/.trapped-marker"
 assert_ok "old portable updater does not bootout launchctl" test ! -s "$TRAP_LOG"
-[[ "$trap_ec" -ne 0 ]] || echo "$trap_out" >&2
+[[ "$trap_ec" -ne 0 ]] || cat "$trap_output" >&2
 
 # The operator escape: checkout the fix in the global install, then bundle create, then update.
 git -C "$TRAP_GLOBAL" checkout -q v0.0.2

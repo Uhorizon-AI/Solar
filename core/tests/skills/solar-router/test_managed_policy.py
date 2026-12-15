@@ -17,6 +17,9 @@ NO_POLICY = ("Claude Code doctor\n\nManaged settings (remote): not fetched — r
 TEAM = ("Claude Code doctor\n\nManaged settings (remote): checking… (fetch in progress; re-run in a moment)\n"
         "Organization policy: Loaded from api.anthropic.com\n")
 
+TEAM_WITHOUT_REMOTE = ("Claude Code doctor\n\nManaged settings (remote): none configured for this organization\n"
+                       "Organization policy: Loaded from api.anthropic.com\n")
+
 
 def fake_claude(tmp_path, doctor_out=NO_POLICY, doctor_code=0, doctor_sleep=0, sync=None, sync_delay=0.0):
     """`sync` is a JSON body: the double then rewrites the CLI's cache of server-managed settings and its
@@ -142,20 +145,23 @@ def why_of(binary, tmp_path):
     return result, why
 
 
-def test_a_team_account_whose_cache_is_synced_during_the_check_and_empty_is_known_empty(machine, tmp_path, fast_sync):
+@pytest.mark.parametrize('doctor_out', [TEAM, TEAM_WITHOUT_REMOTE], ids=['pending', 'resolved'])
+def test_a_team_account_whose_cache_is_synced_during_the_check_and_empty_is_known_empty(machine, tmp_path, fast_sync, doctor_out):
     old_cache(tmp_path, body='{"hooks": {"x": 1}}')           # stale content from an earlier sync is replaced
-    assert why_of(fake_claude(tmp_path, doctor_out=TEAM, sync='{}', sync_delay=0.2), tmp_path) == ({}, [])
+    assert why_of(fake_claude(tmp_path, doctor_out=doctor_out, sync='{}', sync_delay=0.2), tmp_path) == ({}, [])
 
 
-def test_a_team_account_whose_synced_cache_holds_a_policy_is_refused(machine, tmp_path, fast_sync):
-    binary = fake_claude(tmp_path, doctor_out=TEAM, sync='{"hooks": {"SessionStart": "x"}}')
+@pytest.mark.parametrize('doctor_out', [TEAM, TEAM_WITHOUT_REMOTE], ids=['pending', 'resolved'])
+def test_a_team_account_whose_synced_cache_holds_a_policy_is_refused(machine, tmp_path, fast_sync, doctor_out):
+    binary = fake_claude(tmp_path, doctor_out=doctor_out, sync='{"hooks": {"SessionStart": "x"}}')
     assert why_of(binary, tmp_path) == (None, ['remote_policy_present'])
 
 
 @pytest.mark.parametrize('age', [0, 5, 3600, 86400])
-def test_a_cache_from_before_the_check_is_never_proof_however_recent(machine, tmp_path, fast_sync, age):
+@pytest.mark.parametrize('doctor_out', [TEAM, TEAM_WITHOUT_REMOTE], ids=['pending', 'resolved'])
+def test_a_cache_from_before_the_check_is_never_proof_however_recent(machine, tmp_path, fast_sync, age, doctor_out):
     old_cache(tmp_path, age=age + 1)       # synced before this check started, so no sync happened during it
-    assert why_of(fake_claude(tmp_path, doctor_out=TEAM), tmp_path) == (None, ['remote_policy_sync_pending'])
+    assert why_of(fake_claude(tmp_path, doctor_out=doctor_out), tmp_path) == (None, ['remote_policy_sync_pending'])
 
 
 def test_a_team_account_with_no_cache_at_all_is_unreadable(machine, tmp_path, fast_sync):
@@ -236,6 +242,9 @@ def test_the_home_must_come_from_the_restricted_environment(machine, tmp_path, f
     TEAM.replace('checking…', 'checking'),
     TEAM + 'Organization policy: Not applicable to Pro and Max accounts\n',     # contradictory duplicate
     TEAM + 'Managed settings (remote): checking… (fetch in progress; re-run in a moment)\n',   # even a repeat
+    TEAM_WITHOUT_REMOTE.replace('this organization', 'this organization (cached)'),
+    TEAM_WITHOUT_REMOTE.replace('Loaded from api.anthropic.com', 'Loaded from elsewhere'),
+    TEAM_WITHOUT_REMOTE + 'Managed settings (remote): none configured for this organization\n',
 ])
 def test_only_the_exact_team_wording_is_accepted(machine, tmp_path, fast_sync, out):
     assert why_of(fake_claude(tmp_path, doctor_out=out, sync='{}'), tmp_path) == (None, ['doctor_unrecognized'])
