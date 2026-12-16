@@ -344,7 +344,7 @@ class BaseProvider(ABC):
         yield self.run(prompt, review=review, state_home=state_home)
 
     def run(self, prompt: str, *, review=None, state_home: Optional[str] = None,
-            literal_prompt: bool = False) -> str:
+            literal_prompt: bool = False, observer=None, before_launch=None) -> str:
         if literal_prompt and (review is not None or state_home is not None):
             raise ValueError("a literal writing prompt cannot carry a review or state-home grant")
         if review is not None:
@@ -357,6 +357,15 @@ class BaseProvider(ABC):
             cmd.insert(len(cmd) - 1, "--")
         env = self.prepare_env(os.environ.copy())
         self.log_prompt(prompt)
+        if observer is not None:
+            from ask_metering import run
+            flags = self._measurement_flags()
+            if not all(flag in cmd[:-1] for flag in flags):
+                separator = self.ask_separator()
+                insert_at = cmd.index(separator[0]) if separator and separator[0] in cmd[:-1] else len(cmd) - 1
+                cmd[insert_at:insert_at] = flags
+            return self.clean_output(run(self.name, cmd, cwd=self.get_cwd(), env=env,
+                                         timeout=timeout_sec, observer=observer, before_launch=before_launch))
         proc = subprocess.run(
             cmd,
             text=True,

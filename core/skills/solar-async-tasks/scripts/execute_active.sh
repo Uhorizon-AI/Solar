@@ -47,6 +47,7 @@ fi
 
 # Reserved exit code of execute_active.py: "this task is waiting for children".
 SUBTASK_WAITING_EXIT=20
+TASK_INPUT_WAITING_EXIT=21
 
 EXECUTOR_SCRIPT="$SCRIPT_DIR/execute_active.py"
 if [[ ! -f "$EXECUTOR_SCRIPT" ]]; then
@@ -74,6 +75,11 @@ run_one_task() {
         ret=0
     else
         ret=$?
+    fi
+
+    if [[ $ret -eq $TASK_INPUT_WAITING_EXIT ]]; then
+        echo "Task paused for input: [$task_id] $title"
+        return 0
     fi
 
     if [[ $ret -eq $SUBTASK_WAITING_EXIT ]]; then

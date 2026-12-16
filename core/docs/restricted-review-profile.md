@@ -77,21 +77,21 @@ The inspection has two parts, and a launch needs both to say "no policy":
   `claude doctor` (the CLI's read-only diagnosis, run with the same restricted
   environment and a private cwd). Only the wording of an account with no
   organization policy counts (`Managed settings (remote): not fetched ...` and
-  `Organization policy: not applicable ...`). Any other wording, a non-zero exit
-  or a timeout is unknown, and the profile fails closed.
-  A Team or Enterprise account never reaches `not fetched` (observed on Claude
-  Code 2.1.323, Team plan): doctor exits while the remote fetch is still running
-  and prints exactly `Managed settings (remote): checking… (fetch in progress;
+  `Organization policy: not applicable ...`), along with the Team/Enterprise
+  responses below when backed by the CLI cache. A non-zero exit or a timeout
+  also fails closed.
+  With a Team account on Claude Code 2.1.323, doctor exited while the remote
+  fetch was still running and printed exactly `Managed settings (remote): checking… (fetch in progress;
   re-run in a moment)` (real form, with the `…` character; the ASCII `...` is
   tolerated) and `Organization policy: Loaded from api.anthropic.com`
   (the second line lists the organization's product options, not managed
-  settings). Waiting and re-running never changes that wording. Each doctor run
-  does start a background sync of the CLI's cache of the server-managed settings,
-  `<HOME>/.claude/remote-settings.json`, and stamps `.synced-at` (epoch
-  milliseconds) when it finishes, less than a second later. So the exact pair
-  counts only when that stamp is newer than the start of this check (the check
-  waits up to `REMOTE_SETTINGS_SYNC_WAIT`, 10 s) and the cache read after it is
-  `{}`. The wording must match in full (the ellipsis may be `...` or `…`); a
+  settings). Claude Code 2.1.347 can report a resolved absence as
+  `Managed settings (remote): none configured for this organization` with that
+  same organization line. The same cache check applies to both exact pairs.
+  Each doctor run starts a background sync of the CLI's cache of server-managed
+  settings, `<HOME>/.claude/remote-settings.json`, and stamps `.synced-at` (epoch
+  milliseconds) when it finishes. Solar waits up to 10 seconds for a stamp newer
+  than the start of the check and requires the synced cache to contain `{}`. The wording must match in full (the ellipsis may be `...` or `…`); a
   suffix, a repeated or contradictory line, or any other wording stays
   `doctor_unrecognized`. `HOME` comes only from the restricted environment (no
   fallback to the caller's). A refusal says why: `remote_policy_present` (the

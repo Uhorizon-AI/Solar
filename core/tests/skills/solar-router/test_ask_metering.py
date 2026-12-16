@@ -665,3 +665,160 @@ def test_a_meter_that_cannot_persist_rejected_counters_keeps_the_client_failure(
     with pytest.raises(RuntimeError, match='no review text'):  # the client's failure, not the meter's
         PROVIDERS['claude'].run_review(manifest={}, expected='', profile='text_only_review_v1', observation_sink=meter)
     assert meter.problem == 'persistence_failed'
+
+
+@pytest.mark.parametrize(("stage", "stale", "priority"), [
+    ("observe", False, False), ("observe", True, False),
+    ("finish", False, False), ("finish", True, False),
+    ("start", False, False), ("start", True, False), ("start", False, True),
+    ("prior_unrecorded", False, True), ("prior_unfinished", False, True),
+    ("cancel_before_launch", True, False), ("cancel_before_accept", True, False),
+    ("cancel_recorded_before_accept", True, False), ("cancel_during_finish", True, False),
+    ("cancel_after_finish", True, False),
+])
+def test_task_input_capture_failure_preserves_answer_only_for_current_owner(
+        isolated_runtime, tmp_path, monkeypatch, stage, stale, priority):
+    import sqlite3
+    import router
+    import solar_state as st
+
+    with st.session() as store:
+        fields = [("title", "Report"), ("notify_when", "delivery")]
+        if not priority:
+            fields.append(("provider", "Codex"))
+        task = store.task_create(fields, "Prepare a report.", status="draft")
+        store.task_approve(task)
+        claim = store.task_claim_detail(task, "test-worker")
+        assert claim["claimed"]
+
+    stub = tmp_path / "meter-client"
+    launched = tmp_path / "launched"
+    events = [
+        {"type": "item.completed", "item": {"type": "agent_message", "text": "Report ready"}},
+        {"type": "turn.completed", "usage": {"input_tokens": 40, "output_tokens": 8}},
+    ]
+    stub.write_text("#!" + sys.executable + "\nimport json, sys\nfrom pathlib import Path\n"
+                    'if "--version" in sys.argv: print("fixture-1"); sys.exit()\n'
+                    f"Path({str(launched)!r}).touch()\n"
+                    "for event in " + repr(events) + ": print(json.dumps(event))\n")
+    stub.chmod(0o700)
+    monkeypatch.setattr(PROVIDERS["codex"], "resolve_binary", lambda _: str(stub))
+
+    def fail_write(*args, **kwargs):
+        if stale:
+            raise st.StaleToken("fixture stale reservation")
+        raise sqlite3.OperationalError("fixture unavailable")
+
+    if priority:
+        monkeypatch.setenv("SOLAR_ROUTER_PROVIDER_PRIORITY", "codex,claude")
+    if stage in {"prior_unrecorded", "prior_unfinished"}:
+        monkeypatch.setenv("SOLAR_ROUTER_PROVIDER_PRIORITY", "claude,codex")
+        monkeypatch.setenv("SOLAR_ROUTER_CLAUDE_CMD", "plain-fixture")
+        original_start = st.Session.token_attempt_start
+
+        def start(self, task_id, token, router_id, provider, *args, **kwargs):
+            if provider == "claude":
+                fail_write()
+            return original_start(self, task_id, token, router_id, provider, *args, **kwargs)
+
+        def fail_plain(_prompt):
+            raise RuntimeError("Plain fallback fixture")
+
+        if stage == "prior_unrecorded":
+            monkeypatch.setattr(st.Session, "token_attempt_start", start)
+        else:
+            original_finish = st.Session.token_attempt_finish
+            close_calls = []
+
+            def fail_first_close(self, *args, **kwargs):
+                close_calls.append(args[0])
+                if len(close_calls) == 1:
+                    fail_write()
+                return original_finish(self, *args, **kwargs)
+
+            monkeypatch.setattr(st.Session, "token_attempt_finish", fail_first_close)
+        monkeypatch.setattr(PROVIDERS["claude"], "run", fail_plain)
+    elif stage.startswith("cancel_"):
+        def cancel():
+            with st.session() as store:
+                store.task_cancel(task)
+
+        def unavailable(*args, **kwargs):
+            if stage == "cancel_before_launch":
+                cancel()
+            raise sqlite3.OperationalError("fixture unavailable")
+
+        if stage in {"cancel_before_launch", "cancel_before_accept"}:
+            monkeypatch.setattr(st.Session, "token_attempt_start", unavailable)
+        if stage in {"cancel_before_accept", "cancel_recorded_before_accept"}:
+            original_run = PROVIDERS["codex"].run
+
+            def cancel_after_run(*args, **kwargs):
+                answer = original_run(*args, **kwargs)
+                cancel()
+                return answer
+
+            monkeypatch.setattr(PROVIDERS["codex"], "run", cancel_after_run)
+        elif stage in {"cancel_during_finish", "cancel_after_finish"}:
+            original_finish = st.Session.token_attempt_finish
+
+            def cancel_at_finish(self, *args, **kwargs):
+                if stage == "cancel_during_finish":
+                    cancel()
+                finished = original_finish(self, *args, **kwargs)
+                if stage == "cancel_after_finish":
+                    cancel()
+                return finished
+
+            monkeypatch.setattr(st.Session, "token_attempt_finish", cancel_at_finish)
+    else:
+        write = {"start": "token_attempt_start", "observe": "token_observe", "finish": "token_attempt_finish"}
+        monkeypatch.setattr(st.Session, write[stage], fail_write)
+
+    payload = dict(request_id="input-meter-fixture", text="Prepare a report.", channel="async-task",
+                   mode="direct_only", task_input_run=dict(task_id=task, token=claim["token"]))
+    if not priority and stage != "finish":
+        payload["provider"] = "codex"
+    result = router.route(json.dumps(payload))
+    if stale:
+        assert result["status"] == "failed"
+        assert not result["reply_text"]
+        if stage.startswith("cancel_"):
+            assert launched.exists() == (stage != "cancel_before_launch")
+            with st.read_session() as store:
+                assert store.cancellation_requested(task)
+                usage = store.task_token_usage(task)
+            if stage in {"cancel_before_launch", "cancel_before_accept"}:
+                assert not usage["attempts"]
+            else:
+                from runtime_views import console_task_detail
+
+                attempt, = usage["attempts"]
+                assert attempt["status"] == ("success" if stage == "cancel_after_finish" else "failed")
+                assert attempt["finished_at"]
+                with st.session() as store:
+                    assert store.task_complete(task, cancelled=True, token=claim["token"]) == "cancelled"
+                    detail = console_task_detail(store, task)
+                assert detail["task_input_tokens"] == dict(input_tokens=40, output_tokens=8)
+    else:
+        assert result["status"] == "success", result
+        assert result["provider_used"] == "codex"
+        assert result["reply_text"] == "Report ready"
+        with st.session() as store:
+            usage = store.task_token_usage(task)
+        assert not usage["subtotals"]
+        if stage == "start":
+            assert not usage["attempts"]
+        else:
+            assert usage["attempts"][0]["reason"] == {
+                "observe": "persistence_failed",
+                "finish": "unfinished",
+                "prior_unrecorded": "prior_attempt_unrecorded",
+                "prior_unfinished": "terminal_missing",
+            }[stage]
+        if stage == "prior_unfinished":
+            attempts = usage["attempts"]
+            assert len(attempts) == 1
+            assert attempts[0]["provider"] == "claude"
+            assert attempts[0]["finished_at"] is None
+            assert launched.exists()

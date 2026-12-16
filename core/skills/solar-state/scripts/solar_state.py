@@ -396,6 +396,30 @@ MIGRATIONS += ("""
     UPDATE continuation_messages SET delivery = 'sent' WHERE direction = 'out'
 """,)
 
+# v13: information waits on existing executions, independent of proposal decisions.
+MIGRATIONS += ("""
+    CREATE TABLE task_input_questions (
+        id INTEGER PRIMARY KEY,
+        task_id TEXT NOT NULL REFERENCES tasks(id),
+        approval_version TEXT NOT NULL,
+        provider TEXT NOT NULL,
+        chat_id TEXT NOT NULL,
+        question TEXT NOT NULL,
+        checkpoint TEXT NOT NULL,
+        asked_at TEXT NOT NULL,
+        question_ref TEXT,
+        reply_ref TEXT,
+        answer TEXT,
+        answered_at TEXT,
+        closed_at TEXT,
+        UNIQUE (chat_id, question_ref),
+        UNIQUE (chat_id, reply_ref)
+    );
+    CREATE INDEX task_input_history ON task_input_questions (task_id, approval_version, id);
+    CREATE UNIQUE INDEX task_input_pending ON task_input_questions (task_id)
+        WHERE answer IS NULL AND closed_at IS NULL
+""",)
+
 SCHEMA_VERSION = len(MIGRATIONS)
 
 
@@ -1721,6 +1745,8 @@ def _move(conn: sqlite3.Connection, task_id: str, to_status: str, actor: Optiona
                 _get_pair(pairs, "continuation_policy") is not None:
             raise ContinuationError("continuation_requires_claim", f"{task_id} cannot start: use a claim")
     if to_status == "active" and current != "active":
+        if not continuation_admitted and _task_input_pending(conn, task_id):
+            raise TransitionRefused("task is awaiting an answer to its information question")
         # Each run notifies on its own: what the previous run's notice recorded must not silence this one.
         for key in NOTIFY_RUN_KEYS:
             _drop_pair(pairs, key)
@@ -1784,6 +1810,12 @@ def _write_task(conn, task_id: str, status: str, pairs, body: str, *, insert: bo
             # A wait only describes a queued task: whatever path takes it out of the queue
             # (cancel, back to draft, archive, ...) ends it, so its clock cannot outlive it.
             conn.execute("DELETE FROM claim_waits WHERE task_id = ?", (task_id,))
+        # A question cannot survive retirement or replacement of its approved definition.
+        conn.execute(
+            "UPDATE task_input_questions SET closed_at = ? WHERE task_id = ? "
+            "AND answer IS NULL AND closed_at IS NULL "
+            "AND (? != 'queued' OR approval_version IS NOT ?)",
+            (_now(), task_id, status, _field(pairs, "approved_row_version")))
         sets = ", ".join(f"{name} = ?" for name in cols)
         conn.execute(f"UPDATE tasks SET {sets}, row_version = row_version + 1 WHERE id = ?",
                      [*cols.values(), task_id])
@@ -2734,6 +2766,27 @@ def _awaiting(conn, row, pairs: list[list[str]], moment: datetime, record: bool)
     return "approval_wait_expired"
 
 
+def _task_input_enabled(pairs: list[list[str]]) -> bool:
+    """Only ordinary one-off agent tasks with an existing delivery route may pause."""
+    return (
+        bool(_field(pairs, "approved_row_version"))
+        and str(_field(pairs, "recurring")).lower() != "true"
+        and (_field(pairs, "executor") or "").lower() != "local"
+        and not any(_field(pairs, key) for key in (
+            "execution_profile", "parent_task_id", "subtask_policy", "continuation_policy",
+            "state_home", "subtask_ids",
+        ))
+        and bool({"completed", "delivery"}.intersection(_csv(_field(pairs, "notify_when"))))
+        and not _access_of(pairs).resources
+    )
+
+
+def _task_input_pending(conn, task_id: str) -> bool:
+    return conn.execute(
+        "SELECT 1 FROM task_input_questions WHERE task_id = ? AND answer IS NULL AND closed_at IS NULL",
+        (task_id,)).fetchone() is not None
+
+
 def _eligibility(conn, row, pairs: list[list[str]], moment: datetime, *, manual: bool,
                  record: bool = True) -> Optional[str]:
     """Why a queued task cannot be claimed for reasons of its own, or None.
@@ -2750,6 +2803,8 @@ def _eligibility(conn, row, pairs: list[list[str]], moment: datetime, *, manual:
         return "execution_ending"
     if conn.execute("SELECT 1 FROM cancellation_requests WHERE task_id = ?", (task_id,)).fetchone():
         return "cancellation_requested"
+    if _task_input_pending(conn, task_id):
+        return "awaiting_task_input"
     if _blocked(conn, pairs):
         return "blocked_by_dependency"
     # Issue #209: a bound task is admitted once, and only after its decision. Checked for manual
@@ -2910,6 +2965,7 @@ CONTINUATION_QUESTION_MAX = 1000
 # What a person writes back is kept whole or refused, never cut: a restriction in the tail of a comment
 # must not vanish from what the planet reads. Bounded so the read surface stays small.
 CONTINUATION_COMMENT_MAX = 2000
+_TELEGRAM_MESSAGE_REF = re.compile(r"[1-9][0-9]*")
 CONTINUATION_COMMENTS_MAX = 50
 _CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f]")
 
@@ -3689,6 +3745,163 @@ class Session(_ContinuationMixin):
                 raise StaleToken(f"{task_id} is not active")
             return self.task_definition_context(task_id)
 
+    def task_input_wait(self, task_id: str) -> Optional[dict]:
+        row = self.conn.execute(
+            "SELECT question, asked_at, question_ref FROM task_input_questions "
+            "WHERE task_id = ? AND answer IS NULL AND closed_at IS NULL", (task_id,)).fetchone()
+        if row is None:
+            return None
+        return dict(question=row["question"], asked_at=row["asked_at"],
+                    state="waiting" if row["question_ref"] else "unlinked")
+
+    def task_input_context(self, task_id: str, *, token: str) -> Optional[dict]:
+        """Return the last answered checkpoint for this approved execution, if any."""
+        with _transaction(self.conn) as conn:
+            _check_token(conn, task_id, token)
+            task = self.task_get(task_id)
+            if task is None or task["status"] != "active":
+                raise StaleToken(f"{task_id} is not active")
+            pairs = task["frontmatter"]
+            if not _task_input_enabled(pairs):
+                return None
+            previous = conn.execute(
+                "SELECT provider, chat_id, question, checkpoint, answer FROM task_input_questions "
+                "WHERE task_id = ? AND approval_version = ? AND answer IS NOT NULL ORDER BY id DESC LIMIT 1",
+                (task_id, _field(pairs, "approved_row_version"))).fetchone()
+            return dict(previous) if previous is not None else {}
+
+    def task_input_timing(self, task_id: str) -> Optional[dict]:
+        """Trace elapsed, active and human-wait time from durable UTC timestamps."""
+        waits = self.conn.execute(
+            "SELECT id, asked_at, answered_at, closed_at FROM task_input_questions "
+            "WHERE task_id = ? ORDER BY id", (task_id,)).fetchall()
+        if not waits:
+            row = self.conn.execute("SELECT frontmatter FROM tasks WHERE id = ?", (task_id,)).fetchone()
+            if row is None:
+                return None
+            try:
+                eligible = _task_input_enabled(json.loads(row["frontmatter"]))
+            except (TypeError, ValueError, AttributeError):
+                return None
+            if not eligible:
+                return None
+        clock = _now()
+
+        def elapsed(start, end):
+            delta = datetime.fromisoformat(end.replace("Z", "+00:00")) - datetime.fromisoformat(start.replace("Z", "+00:00"))
+            return max(0, int(delta.total_seconds() * 1000))
+
+        def interval(start, end, **evidence):
+            return dict(started_at=start, ended_at=end, duration_ms=elapsed(start, end or clock), **evidence)
+
+        runs = []
+        active = None
+        ended = None
+        for seq, ts, old, new in self.conn.execute(
+                "SELECT seq, ts, from_status, to_status FROM task_events WHERE task_id = ? ORDER BY seq", (task_id,)):
+            if new == "active" and old != "active":
+                active = (seq, ts)
+                ended = None
+            elif old == "active" and new != "active" and active is not None:
+                runs.append(interval(active[1], ts, start_event=active[0], end_event=seq))
+                active = None
+            if new in TERMINAL_STATUSES and ended is None:
+                ended = ts
+            elif new in ("draft", "planned", "queued", "active"):
+                ended = None
+        if active is not None:
+            runs.append(interval(active[1], None, start_event=active[0], end_event=None))
+        if not runs:
+            return None
+        questions = [interval(row["asked_at"], row["answered_at"] or row["closed_at"],
+                              question_id=row["id"], answered_at=row["answered_at"], closed_at=row["closed_at"])
+                     for row in waits]
+        started = runs[0]["started_at"]
+        total = elapsed(started, ended or clock)
+        running = sum(run["duration_ms"] for run in runs)
+        waiting = sum(wait["duration_ms"] for wait in questions)
+        return dict(started_at=started, ended_at=ended, elapsed_ms=total, active_ms=running, waiting_ms=waiting,
+                    other_ms=max(0, total - running - waiting), runs=runs, waits=questions, source="timestamps")
+
+    def task_input_measurement_provider(self, task_id: str, token: str) -> Optional[str]:
+        """Verify the current ordinary task in a read snapshot before provider execution."""
+        self.conn.execute("BEGIN")
+        try:
+            return self._task_input_measurement_provider(self.conn, task_id, token)
+        finally:
+            self.conn.execute("ROLLBACK")
+
+    def _task_input_measurement_provider(self, conn, task_id, token):
+        snapshot = _execution_snapshot(conn, task_id, token)
+        task = self.task_get(task_id)
+        pairs = task["frontmatter"]
+        if not _task_input_enabled(pairs) or needs_run_authorization(pairs):
+            raise ReviewInputsInvalid("task_input_measurement_invalid")
+        previous = conn.execute(
+            "SELECT provider FROM task_input_questions WHERE task_id = ? AND approval_version = ? "
+            "AND answer IS NOT NULL ORDER BY id DESC LIMIT 1",
+            (task_id, _field(pairs, "approved_row_version"))).fetchone()
+        provider = previous["provider"] if previous is not None else snapshot["fields"]["provider"]
+        return (provider or "").strip().lower() or None
+
+    def task_input_pause(self, task_id: str, *, token: str, provider: str, chat_id: str,
+                         question: str, checkpoint: str) -> Optional[int]:
+        """Park this claim and persist its checkpoint before telling Telegram about it."""
+        with _transaction(self.conn) as conn:
+            _check_token(conn, task_id, token)
+            task = self.task_get(task_id)
+            if task is None or task["status"] != "active":
+                raise StaleToken(f"{task_id} is not active")
+            pairs = task["frontmatter"]
+            if (not _task_input_enabled(pairs) or self.continuation_member(task_id)
+                    or approval_state(pairs, task["body"]) is not None or needs_run_authorization(pairs)):
+                raise TransitionRefused("task is not eligible to ask for information")
+            if self.cancellation_requested(task_id):
+                return None
+            _move(conn, task_id, "queued", "await-task-input",
+                  extra={"claimed_by": None, "claimed_at": None})
+            return conn.execute(
+                "INSERT INTO task_input_questions "
+                "(task_id, approval_version, provider, chat_id, question, checkpoint, asked_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (task_id, _field(pairs, "approved_row_version"), provider, chat_id,
+                 question, checkpoint, _now())).lastrowid
+
+    def task_input_link(self, question_id: int, message_ref: str) -> bool:
+        if not _TELEGRAM_MESSAGE_REF.fullmatch(message_ref or ""):
+            return False
+        with _transaction(self.conn) as conn:
+            result = conn.execute("UPDATE task_input_questions SET question_ref = ? "
+                                  "WHERE id = ? AND question_ref IS NULL", (message_ref, question_id))
+            return result.rowcount == 1
+
+    def task_input_answer(self, chat_id: str, question_ref: str, reply_ref: str, text: str) -> Optional[dict]:
+        """Consume exactly one authenticated, direct Telegram reply. Claiming is still the worker's job."""
+        with _transaction(self.conn) as conn:
+            seen = conn.execute("SELECT task_id FROM task_input_questions WHERE chat_id = ? AND reply_ref = ?",
+                                (chat_id, reply_ref)).fetchone() if reply_ref else None
+            if seen is not None:
+                return dict(result="duplicate", task_id=seen["task_id"])
+            question = conn.execute("SELECT * FROM task_input_questions WHERE chat_id = ? AND question_ref = ?",
+                                    (chat_id, question_ref)).fetchone()
+            if question is None:
+                return None
+            task_id = question["task_id"]
+            task = self.task_get(task_id)
+            pairs = task["frontmatter"]
+            if (question["closed_at"] or question["answer"] is not None or task["status"] != "queued"
+                    or _field(pairs, "approved_row_version") != question["approval_version"]
+                    or not _task_input_enabled(pairs) or approval_state(pairs, task["body"]) is not None
+                    or self.cancellation_requested(task_id)):
+                return dict(result="closed", task_id=task_id)
+            if (not _TELEGRAM_MESSAGE_REF.fullmatch(reply_ref or "")
+                    or not text.strip() or len(text) > CONTINUATION_COMMENT_MAX):
+                return dict(result="invalid", task_id=task_id)
+            conn.execute("UPDATE task_input_questions SET answer = ?, reply_ref = ?, answered_at = ? WHERE id = ?",
+                         (text, reply_ref, _now(), question["id"]))
+            _audit(conn, "task_input_answered", task_id=task_id, question_id=question["id"])
+            return dict(result="accepted", task_id=task_id)
+
     def task_list(self, status: Optional[str] = None) -> list[dict]:
         sql = "SELECT * FROM tasks"
         args: tuple = ()
@@ -4281,13 +4494,19 @@ class Session(_ContinuationMixin):
         return _field(task["frontmatter"], key)
 
     def task_snapshot(self, task_id: str) -> dict:
-        """Status, every frontmatter value and the body, from ONE read: a caller that builds a message
-        from several fields never mixes two attempts of the same task."""
+        """Status, frontmatter and body for the same attempt, plus its information reply chat if any."""
         task = self.task_get(task_id)
         if task is None:
             raise StateError(f"no task {task_id}")
-        return dict(id=task_id, status=task["status"], body=task["body"] or "",
-                    fields={k: value_of(rest) for k, rest in task["frontmatter"]})
+        snapshot = dict(id=task_id, status=task["status"], body=task["body"] or "",
+                        fields={k: value_of(rest) for k, rest in task["frontmatter"]})
+        chat = self.conn.execute(
+            "SELECT chat_id FROM task_input_questions WHERE task_id = ? AND approval_version = ? "
+            "AND answer IS NOT NULL ORDER BY id DESC LIMIT 1",
+            (task_id, snapshot["fields"].get("approved_row_version"))).fetchone()
+        if chat is not None:
+            snapshot["input_chat_id"] = chat["chat_id"]
+        return snapshot
 
     def task_find_origin(self, origin_request_id: str) -> Optional[str]:
         row = self.conn.execute(
@@ -5388,15 +5607,19 @@ class Session(_ContinuationMixin):
     # -- audit -------------------------------------------------------------
 
     def token_attempt_start(self, task_id: str, token: str, router_id: str,
-                            provider: str, requested_model=None) -> str:
+                            provider: str, requested_model=None, *, task_input: bool = False) -> str:
         """Bind evidence to the live activation without touching its approved snapshot."""
         with _transaction(self.conn) as conn:
-            snap = _execution_snapshot(conn, task_id, token)
-            # Every verified execution profile is metered; an unknown one never opens an attempt.
-            if snap["fields"]["execution_profile"] not in VERIFIED_PROFILES:
-                raise ReviewInputsInvalid("review_input_mismatch")
-            if snap["fields"]["provider"] != provider:
-                raise ReviewInputsInvalid("review_input_mismatch")
+            if task_input:
+                expected = self._task_input_measurement_provider(conn, task_id, token)
+                if provider not in NATIVE_WRITING_PROVIDERS | {"ollama"} or (expected and expected != provider):
+                    raise ReviewInputsInvalid("task_input_measurement_invalid")
+            else:
+                snap = _execution_snapshot(conn, task_id, token)
+                if snap["fields"]["execution_profile"] not in VERIFIED_PROFILES:
+                    raise ReviewInputsInvalid("review_input_mismatch")
+                if snap["fields"]["provider"] != provider:
+                    raise ReviewInputsInvalid("review_input_mismatch")
             execution_id = conn.execute(
                 "SELECT execution_id FROM execution_reservations WHERE task_id = ?", (task_id,)).fetchone()[0]
             if conn.execute("SELECT 1 FROM token_attempts WHERE execution_id = ? AND finished_at IS NULL",
@@ -5446,13 +5669,22 @@ class Session(_ContinuationMixin):
             conn.execute("INSERT OR IGNORE INTO token_observations VALUES (?, ?, ?, ?, ?)",
                          (attempt_id, position, _now(), raw, digest))
 
-    def token_attempt_finish(self, attempt_id, token, status, capture_error=None):
+    def token_attempt_finish(self, attempt_id, token, status, capture_error=None, *, task_input=False):
         if status not in {"success", "failed", "timeout", "not_launched"}:
             raise FormatError("token_status_invalid")
+        refusal = None
         with _transaction(self.conn) as conn:
-            self._token_attempt_owner(conn, attempt_id, token)
+            attempt = self._token_attempt_owner(conn, attempt_id, token)
+            if task_input and status == "success":
+                try:
+                    self._task_input_measurement_provider(conn, attempt["task_id"], token)
+                except (ReviewInputsInvalid, ContinuationInvariantBroken) as exc:
+                    refusal = exc
+                    status = "failed"
             conn.execute("UPDATE token_attempts SET status = ?, finished_at = ?, capture_error = ? WHERE id = ?",
                          (status, _now(), capture_error, attempt_id))
+        if refusal is not None:
+            raise refusal
 
     def task_token_usage(self, task_id):
         """Read-only projection used by both Console and MCP, never a second ledger."""

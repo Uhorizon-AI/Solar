@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import os
 import selectors
+import sqlite3
 import subprocess
 import tempfile
 import time
@@ -87,19 +88,23 @@ def review_observation(provider, result, usage, successful=True):
     return observation
 
 
-def run(provider, cmd, *, cwd, env, timeout, observer):
+def run(provider, cmd, *, cwd, env, timeout, observer, before_launch=None):
     """Read stdout/stderr concurrently under a wall deadline, committing before another event.
 
     The child inherits the executor-owned process group, just like unmetered questions.
     The supervisor retains its reservation until all that group's descendants are gone.
     """
     deadline = time.monotonic() + timeout
+    if before_launch is not None:
+        before_launch()
     try:
         version = subprocess.run([cmd[0], '--version'], capture_output=True, text=True,
                                  timeout=min(5, max(.01, timeout)), env=env, cwd=cwd)
         version = version.stdout.strip()[:160] if version.returncode == 0 else None
     except (OSError, subprocess.SubprocessError):
         version = None
+    if before_launch is not None:
+        before_launch()
     proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                             stderr=subprocess.PIPE, cwd=cwd, env=env)
     text = ''
@@ -237,39 +242,66 @@ def run(provider, cmd, *, cwd, env, timeout, observer):
 
 class StateObserver:
     """Per-invocation receiver; no mutable state on the provider singleton."""
-    def __init__(self, state, task_id, token, router_id, provider, model=None):
+    def __init__(self, state, task_id, token, router_id, provider, model=None, *, task_input=False, record=True):
         self.state, self.token = state, token
+        self.task_input = task_input
         self.started = False
         self.problem = None
-        with state.session() as store:
-            self.id = store.token_attempt_start(task_id, token, router_id, provider, model)
+        self.id = None
+        if not record:
+            return
+        try:
+            with state.session() as store:
+                kwargs = {"task_input": True} if task_input else {}
+                self.id = store.token_attempt_start(task_id, token, router_id, provider, model, **kwargs)
+        except (sqlite3.OperationalError, OSError, state.StateBusy, state.StateUnavailable):
+            if not task_input:
+                raise
+            self.capture_problem('persistence_failed')
 
     def launched(self, binary, version):
         self.started = True
+        if self.id is None:
+            return
         try:
             with self.state.session() as store:
                 store.token_attempt_launch(self.id, self.token, binary=binary, cli_version=version)
         except Exception as exc:
-            self.capture_problem('persistence_failed')
-            raise CaptureError('token_capture_persistence_failed') from exc
+            self._persistence_failed(exc)
 
     def __call__(self, position, observation):
+        if self.id is None:
+            return
         try:
             with self.state.session() as store:
                 store.token_observe(self.id, self.token, position, observation)
         except (self.state.FormatError, ValueError):
             self.capture_problem('observation_rejected')
         except Exception as exc:
-            self.capture_problem('persistence_failed')
-            raise CaptureError('token_capture_persistence_failed') from exc
+            self._persistence_failed(exc)
+
+    def _persistence_failed(self, exc):
+        self.capture_problem('persistence_failed')
+        if self.task_input:
+            if isinstance(exc, (self.state.StaleToken, self.state.ReviewInputsInvalid,
+                                self.state.ContinuationInvariantBroken)):
+                raise exc
+            return
+        raise CaptureError('token_capture_persistence_failed') from exc
 
     def capture_problem(self, code):
         self.problem = self.problem or code
 
-    def finish(self, status):
+    def finish(self, status, *, launch_unconfirmed=False) -> bool:
+        """Return whether this observer left no open attempt."""
+        if self.id is None:
+            return True
         try:
             with self.state.session() as store:
-                store.token_attempt_finish(self.id, self.token, status if self.started else 'not_launched', self.problem)
+                kwargs = {"task_input": True} if self.task_input else {}
+                final_status = status if self.started or launch_unconfirmed else 'not_launched'
+                store.token_attempt_finish(self.id, self.token, final_status, self.problem, **kwargs)
         except Exception as exc:
-            self.capture_problem('persistence_failed')
-            raise CaptureError('token_capture_persistence_failed') from exc
+            self._persistence_failed(exc)
+            return False
+        return True

@@ -345,14 +345,17 @@ def test_an_answer_is_bound_to_what_the_notice_showed_not_to_a_restored_task(sto
 
 
 @pytest.mark.parametrize("ref, expected", [("900", "already_sent"), (None, "sent_unlinked")])
-def test_v11_upgrade_preserves_prior_sends(ready, workspace, ref, expected):
+@pytest.mark.parametrize("version", [11, 12])
+def test_upgrade_preserves_prior_sends(ready, workspace, ref, expected, version):
     with solar_state.session(ready, auto_backup=False) as store:
         made = asked(store, message_ref=ref)
-        store.conn.execute("ALTER TABLE continuation_messages DROP COLUMN delivery")
-        store.conn.execute("PRAGMA user_version = 11")
+        store.conn.execute("DROP TABLE task_input_questions")
+        if version == 11:
+            store.conn.execute("ALTER TABLE continuation_messages DROP COLUMN delivery")
+        store.conn.execute(f"PRAGMA user_version = {version}")
     with solar_state.cutover(ready) as cut:
         result = cut.upgrade_schema()
-        assert result["from_version"] == 11 and result["to_version"] == 12 and result["backup"]
+        assert result["from_version"] == version and result["to_version"] == 13 and result["backup"]
     with solar_state.session(ready, auto_backup=False) as store:
         assert store.continuation_reserve_question(made["task_id"], CHAT, None)["status"] == expected
         if ref:

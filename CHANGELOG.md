@@ -6,6 +6,11 @@ The format is based on Keep a Changelog.
 
 ## [Unreleased]
 
+## [0.67.0] - 2026-12-16
+
+### Added
+- Task input (#214): an ordinary delegated agent task can ask for missing information on Telegram, retain a checkpoint, and resume through the normal supervisor when it receives a direct reply. Existing proposal and run approval gates remain in force. Schema v13 adds durable input waits and reply deduplication. Solar records provider-reported input and output tokens across activations and shows elapsed, active and reply-wait time with traceable intervals.
+
 ### Fixed
 
 - router: an unattended task can reach GitHub in every client. Claude's task sandbox allows `github.com` and `api.github.com` (`sandbox.network.allowedDomains` plus `enableWeakerNetworkIsolation` for `gh`); `solar status` now shows, per client, whether its shell can reach GitHub (`network_preflight.py`, read from each client's own settings: Codex `network_access`, Cursor `networkPolicy.allow`, Claude's launch settings; Antigravity has no setting and is reported blocked). Before, with `approval_policy="never"` the sandbox refused every escalation and recurring tasks that call `gh` failed the next morning.

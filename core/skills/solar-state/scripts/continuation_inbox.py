@@ -29,6 +29,9 @@ _WORD = re.compile(r"^\W*([^\W\d_]+)\W*(.*)$", re.DOTALL)
 
 TEXTS = {
     "en": dict(
+        input_accepted="Answer received. The task will continue.",
+        input_closed="This question is closed. The task was not changed.",
+        input_invalid="That reply could not be accepted. Reply directly with a non-empty message of at most 2,000 characters.",
         decided_yes="Recorded: approved. {title}\nThe task can now be queued through the normal flow; nothing runs from this reply.",
         decided_no="Recorded: rejected. {title}",
         comment="Noted as a comment on: {title}\nReply yes or no to decide; the question stays open.",
@@ -45,6 +48,9 @@ TEXTS = {
         limit="\"{title}\" already holds {max} comments. Decide it (reply yes or no) or use the terminal.",
     ),
     "es": dict(
+        input_accepted="Respuesta recibida. La tarea continuará.",
+        input_closed="Esta pregunta está cerrada.",
+        input_invalid="No se pudo aceptar la respuesta. Responde directamente con un mensaje de entre 1 y 2.000 caracteres.",
         decided_yes="Registrado: aprobado. {title}\nLa tarea ya se puede encolar por el flujo normal; esta respuesta no ejecuta nada.",
         decided_no="Registrado: rechazado. {title}",
         comment="Anotado como comentario en: {title}\nResponde sí o no para decidir; la pregunta sigue abierta.",
@@ -89,6 +95,14 @@ def handle(store, *, channel: str, conversation: str, message_ref: Optional[str]
     otherwise {'handled': True, 'reply_text': ..., 'result': ...}."""
     copy = TEXTS.get(lang, TEXTS["en"])
     via = via or f"gateway_{channel}"
+    if channel == "telegram" and reply_to_ref:
+        answer = store.task_input_answer(conversation, str(reply_to_ref), str(message_ref or ""), text)
+        if answer is not None:
+            result = answer["result"]
+            message = {"accepted": "input_accepted", "duplicate": "seen",
+                       "closed": "input_closed", "invalid": "input_invalid"}[result]
+            return dict(handled=True, result=f"input_{result}", task_id=answer["task_id"],
+                        reply_text=copy[message])
     if open_waits is None:
         open_waits = store.continuation_open_questions(channel, conversation)
     if message_ref and store.continuation_message_seen(channel, conversation, str(message_ref)):

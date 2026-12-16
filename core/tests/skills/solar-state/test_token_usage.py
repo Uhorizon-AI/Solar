@@ -101,6 +101,7 @@ def test_rejected_launch_not_in_coverage_and_schema_unknown(ready):
 
 def test_v7_upgrade_is_new_backed_up_migration(ready):
     with st.session(ready, auto_backup=False) as store:
+        store.conn.execute('DROP TABLE task_input_questions')
         store.conn.execute('DROP TABLE continuation_messages')
         store.conn.execute('DROP TABLE continuation_receipts')
         store.conn.execute('DROP TABLE continuations')
@@ -192,6 +193,7 @@ def test_same_activation_cannot_launch_two_live_attempts(ready):
 def test_v7_existing_reservations_receive_public_identity_and_accept_measurement(ready):
     with st.session(ready, auto_backup=False) as store:
         task, token = active(store)
+        store.conn.execute('DROP TABLE task_input_questions')
         store.conn.execute('DROP TABLE continuation_messages')
         store.conn.execute('DROP TABLE continuation_receipts')
         store.conn.execute('DROP TABLE continuations')
@@ -301,3 +303,68 @@ def test_profile_outside_the_registry_never_opens_an_attempt(ready):
         assert store.task_claim_detail(task, 'worker')['claimed']
         with pytest.raises(st.ReviewInputsInvalid):
             store.token_attempt_start(task, token_of(store, task), 'r', 'codex')
+
+
+@pytest.mark.parametrize(("versions", "models", "breakdown", "expected"), [
+    (("1", "1"), ("model-a", "model-a"), {}, {"input_tokens": 6, "output_tokens": 2}),
+    (("1", "1"), (None, None), {}, {"input_tokens": 6, "output_tokens": 2}),
+    ((None, None), ("model-a", "model-a"), {}, None),
+    (("1", "1"), ("model-a", None), {}, None),
+    (("1", "1"), ("model-a", "model-a"), {"model-b": {}}, None),
+    (("1", "1"), (None, None), {"model-a": {}, "model-b": {}}, None),
+])
+def test_task_input_totals_respect_cli_and_model_compatibility(versions, models, breakdown, expected):
+    from token_usage import project, task_input_totals
+
+    attempts = []
+    for i, (version, model) in enumerate(zip(versions, models)):
+        event = observation(input_tokens=3, output_tokens=1)
+        event["model"] = model
+        event["model_usage"] = breakdown
+        attempts.append(dict(id=str(i), execution_id=str(i), provider="codex", cli_version=version,
+                             status="success", finished_at="finish", observations=[{"original": event}]))
+    timing = dict(ended_at="finish", runs=[{}, {}])
+    assert task_input_totals(project(attempts), timing, "Codex") == expected
+
+
+@pytest.mark.parametrize("case", ["missing_input", "missing_output", "open", "missing_attempt", "missing_terminal", "capture_error"])
+def test_task_input_totals_require_both_counters_in_every_finished_activation(case):
+    from token_usage import project, task_input_totals
+
+    counts = {"input_tokens": 0, "output_tokens": 1}
+    if case in {"missing_input", "missing_output"}:
+        counts.pop(case.removeprefix("missing_") + "_tokens")
+    attempts = [
+        dict(id="1", execution_id="1", provider="codex", cli_version="1",
+             status="success", finished_at="a", observations=[{"original": observation(input_tokens=2, output_tokens=1)}]),
+        dict(id="2", execution_id="2", provider="codex", cli_version="1",
+             status="success", finished_at="b", capture_error="persistence_failed" if case == "capture_error" else None,
+             observations=[] if case == "missing_terminal" else [{"original": observation(**counts)}]),
+    ]
+    if case == "missing_attempt":
+        attempts.pop()
+    timing = dict(ended_at=None if case == "open" else "b", runs=[{}, {}])
+    assert task_input_totals(project(attempts), timing, "codex") is None
+
+
+@pytest.mark.parametrize(("status", "event_type", "finished_at"), [
+    ("failed", "turn.completed", "b"),
+    ("failed", "turn.failed", "b"),
+    ("running", "turn.completed", None),
+])
+def test_task_total_includes_reported_consumption_when_no_answer_was_accepted(status, event_type, finished_at):
+    from token_usage import project, task_input_totals
+
+    event = observation(input_tokens=8, output_tokens=3)
+    event.update(event_type=event_type, successful=event_type == "turn.completed")
+    attempts = [
+        dict(id="1", execution_id="1", provider="codex", cli_version="1",
+             status="success", finished_at="a", observations=[{"original": observation(input_tokens=2, output_tokens=1)}]),
+        dict(id="2", execution_id="2", provider="codex", cli_version="1",
+             status=status, finished_at=finished_at, observations=[{"original": event}]),
+    ]
+    usage = project(attempts)
+    assert usage["attempts"][1]["coverage"] == "partial"
+    assert task_input_totals(usage, dict(ended_at="c", runs=[{}, {}]), "codex") == {
+        "input_tokens": 10, "output_tokens": 4,
+    }
