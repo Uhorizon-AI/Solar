@@ -6,6 +6,8 @@ The format is based on Keep a Changelog.
 
 ## [Unreleased]
 
+## [0.67.0] - 2026-12-16
+
 ### Added
 - Task input (#214): an ordinary delegated agent task can ask for missing information on Telegram, retain a checkpoint, and resume through the normal supervisor when it receives a direct reply. Existing proposal and run approval gates remain in force. Schema v13 adds durable input waits and reply deduplication. Solar records provider-reported input and output tokens across activations and shows elapsed, active and reply-wait time with traceable intervals.
 
