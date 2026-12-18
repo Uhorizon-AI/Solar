@@ -7,6 +7,16 @@ from cli_permissions import Finding, MCP_READ_TOOLS, MCP_SERVER, MISSING, mcp_re
 from .base import BaseProvider, SOLAR_ROOT, SOLAR_WORKSPACE, env_int
 
 
+# Read-only GitHub commands that run outside Claude's sandbox, with the user's own login (`gh`
+# keeps its token in the macOS keychain, which the sandbox hides). Narrow on purpose: an excluded
+# command has the user's full access, so only whole read verbs are listed. Not `gh api` with a
+# wildcard (it takes `-X POST`, `--input`, a path that climbs out of the endpoint) and not
+# `git ls-remote *` (`--upload-pack=<cmd>` and `ext::` run a program). The exact `gh api rate_limit`
+# has no wildcard, so nothing can be appended to it. Git over HTTPS stays inside the sandbox.
+GITHUB_READ_COMMANDS = ["gh issue list *", "gh issue view *", "gh pr list *", "gh pr view *", "gh pr checks *",
+                        "gh run list *", "gh run view *", "gh api rate_limit"]
+
+
 def native_sandbox_settings() -> dict:
     """Claude's own protections, switched on for a task.
 
@@ -18,11 +28,17 @@ def native_sandbox_settings() -> dict:
     what a non-interactive run cannot ask for: the Solar MCP, web access and reading the
     framework, which lives outside the workspace. The root is absolute, so the rule starts
     with two slashes (`Read(//path/**)`); with one it would be relative to the project.
+    GitHub: `gh` needs the user's keychain token and `trustd`, both hidden by the sandbox, so
+    host allow lists do not fix it (reported by Claude Code users; confirm with the one-off task). The read-only
+    commands in GITHUB_READ_COMMANDS are excluded from the sandbox and pre-allowed, so an
+    unattended run can use them; everything else stays sandboxed.
     """
     return {
         "sandbox": {"enabled": True, "autoAllowBashIfSandboxed": True, "allowUnsandboxedCommands": False,
-                    "failIfUnavailable": True},
-        "permissions": {"allow": ["mcp__solar", "WebSearch", "WebFetch", f"Read(//{str(SOLAR_ROOT).lstrip('/')}/**)"]},
+                    "failIfUnavailable": True,
+                    "excludedCommands": list(GITHUB_READ_COMMANDS)},
+        "permissions": {"allow": ["mcp__solar", "WebSearch", "WebFetch", f"Read(//{str(SOLAR_ROOT).lstrip('/')}/**)",
+                                  *[f"Bash({c})" for c in GITHUB_READ_COMMANDS]]},
     }
 
 
@@ -34,6 +50,14 @@ class ClaudeProvider(BaseProvider):
         # Exotic installs can override the whole command with SOLAR_ROUTER_CLAUDE_CMD.
         settings = shlex.quote(json.dumps(native_sandbox_settings(), separators=(",", ":")))
         return f"claude -p --permission-mode acceptEdits --settings {settings} --no-session-persistence"
+
+    def static_network_check(self, home, workspace):
+        if os.getenv("SOLAR_ROUTER_CLAUDE_CMD") or os.getenv("SOLAR_AI_CLAUDE_CMD"):
+            return {"status": "unknown", "detail": "the launch command is overridden; Solar does not know its sandbox", "where": "SOLAR_ROUTER_CLAUDE_CMD"}
+        excluded = native_sandbox_settings()["sandbox"].get("excludedCommands", [])
+        if all(c in excluded for c in GITHUB_READ_COMMANDS):
+            return {"status": "ok", "detail": "read-only gh commands run outside the sandbox with your login (sandbox.excludedCommands)", "where": "providers/claude.py GITHUB_READ_COMMANDS"}
+        return {"status": "blocked", "detail": "the shell has no network and no keychain", "where": "providers/claude.py GITHUB_READ_COMMANDS"}
 
     def ask_prefix(self):
         return ["-p", "--no-session-persistence"]

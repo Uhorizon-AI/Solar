@@ -11,6 +11,28 @@ from .base import BaseProvider, SOLAR_WORKSPACE
 _PRINT_FLAGS = frozenset({"-p", "--print", "--prompt"})
 
 
+GH_TOKEN_VARS = ("GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN")
+GH_CONFIG_DIR_VAR = "SOLAR_ROUTER_GH_CONFIG_DIR"
+
+
+def gh_config_dir():
+    """The `gh` config directory the user chose (SOLAR_ROUTER_GH_CONFIG_DIR), or None.
+
+    Opt-in, and used today only for Antigravity: Codex and Cursor keep their own login and Claude its
+    excluded commands, so tasks that write keep working. Solar only passes the path: it never opens `hosts.yml`, never copies or moves the token
+    and never puts it in an environment. Antigravity's sandbox hides the keychain where `gh` keeps
+    its login, so the user keeps a dedicated, read-only token in a directory of their own choice.
+    A relative path, a missing directory or a directory without `hosts.yml` is ignored.
+    """
+    raw = (os.getenv(GH_CONFIG_DIR_VAR) or "").strip()
+    if not raw:
+        return None
+    path = os.path.expanduser(raw)
+    if not os.path.isabs(path) or not os.path.isfile(os.path.join(path, "hosts.yml")):
+        return None
+    return path
+
+
 def native_sandbox_settings() -> dict:
     """Session-only settings for a task: commands run only inside Antigravity's own sandbox.
 
@@ -19,9 +41,15 @@ def native_sandbox_settings() -> dict:
     `command(*)` allow rule is not used: Antigravity documents it as allowing a command inside or
     outside the sandbox. The Solar MCP read tools are named one by one.
     """
+    allow = [f"mcp({MCP_SERVER}/{tool})" for tool in MCP_READ_TOOLS]
+    gh_dir = gh_config_dir()
+    if gh_dir:
+        # Network to GitHub only, and read access to that one directory (measured: with both and
+        # GH_CONFIG_DIR, `gh` works inside the sandbox; without a token there it answers 401).
+        allow += ["read_url(github.com)", f"read_file({gh_dir})"]
     return {
         "toolPermission": "proceed-in-sandbox",
-        "permissions": {"allow": [f"mcp({MCP_SERVER}/{tool})" for tool in MCP_READ_TOOLS]},
+        "permissions": {"allow": allow},
     }
 
 
@@ -48,6 +76,17 @@ class AgyProvider(BaseProvider):
         # network). SOLAR_ROUTER_AGY_CMD can still replace the whole command.
         settings = shlex.quote(json.dumps(native_sandbox_settings(), separators=(",", ":")))
         return f"agy --sandbox --mode accept-edits --settings {settings} --add-dir {shlex.quote(str(SOLAR_WORKSPACE))}"
+
+    def prepare_env(self, base_env):
+        env = super().prepare_env(base_env)
+        gh_dir = gh_config_dir()
+        if gh_dir:
+            # gh gives these variables priority over hosts.yml: an inherited write token would
+            # silently replace the read-only one the user set up for this client.
+            for name in GH_TOKEN_VARS:
+                env.pop(name, None)
+            env["GH_CONFIG_DIR"] = gh_dir
+        return env
 
     def get_cmd(self, prompt: str, state_home=None) -> list:
         """Build argv with the prompt bound to --print, never as a bare trailing arg.
@@ -84,6 +123,19 @@ class AgyProvider(BaseProvider):
 
     def read_only_args(self, cwd):
         return ["--mode", "plan", "--add-dir", str(cwd)], "--mode plan"
+
+    def static_network_check(self, home, workspace):
+        """`--sandbox` has no network and hides the keychain: `gh` needs a dedicated config dir (opt-in)."""
+        if os.getenv("SOLAR_ROUTER_AGY_CMD") or os.getenv("SOLAR_AI_AGY_CMD"):
+            return {"status": "unknown", "detail": "the launch command is overridden; Solar does not know its sandbox", "where": "SOLAR_ROUTER_AGY_CMD"}
+        if gh_config_dir():
+            return {"status": "ok", "detail": f"{GH_CONFIG_DIR_VAR} points to a gh config dir (read_url + read_file + GH_CONFIG_DIR); configuration found, token not opened or tested",
+                    "where": GH_CONFIG_DIR_VAR}
+        if (os.getenv(GH_CONFIG_DIR_VAR) or "").strip():
+            return {"status": "blocked", "detail": f"{GH_CONFIG_DIR_VAR} is set but ignored: it must be an absolute path to a directory that holds hosts.yml",
+                    "where": GH_CONFIG_DIR_VAR}
+        return {"status": "blocked", "detail": "no network and no keychain for gh; set a gh config dir with a read-only token",
+                "where": f"{GH_CONFIG_DIR_VAR} in .env (absolute path to a dir with hosts.yml), or route GitHub tasks to another client"}
 
     def static_permission_checks(self, home, workspace):
         """No readable rules to judge, so `unknown`; the fix is what Antigravity's docs give.
