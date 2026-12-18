@@ -50,7 +50,7 @@ def test_cursor_needs_both_hosts_in_sandbox_json(tmp_path):
 
 
 def _agy_env(**extra):
-    env = {k: v for k, v in os.environ.items() if k not in ("SOLAR_ROUTER_AGY_GH_CONFIG_DIR", "SOLAR_ROUTER_AGY_CMD", "SOLAR_AI_AGY_CMD")}
+    env = {k: v for k, v in os.environ.items() if k not in ("SOLAR_ROUTER_GH_CONFIG_DIR", "SOLAR_ROUTER_AGY_CMD", "SOLAR_AI_AGY_CMD")}
     env.update(extra)
     return env
 
@@ -58,14 +58,14 @@ def _agy_env(**extra):
 def test_agy_is_blocked_without_a_gh_config_dir(tmp_path):
     with patch.dict(os.environ, _agy_env(), clear=True):
         row = AgyProvider().static_network_check(tmp_path, tmp_path)
-        assert row["status"] == "blocked" and "SOLAR_ROUTER_AGY_GH_CONFIG_DIR" in row["where"]
+        assert row["status"] == "blocked" and "SOLAR_ROUTER_GH_CONFIG_DIR" in row["where"]
         assert "read_url(github.com)" not in json.dumps(native_agy_settings())
         assert "GH_CONFIG_DIR" not in AgyProvider().prepare_env({})
 
 
 def test_agy_with_a_gh_config_dir_gets_network_read_access_and_the_path_only(tmp_path):
     (tmp_path / "hosts.yml").write_text("github.com:\n  oauth_token: SENTINEL-NOT-TO-LEAK\n")
-    with patch.dict(os.environ, _agy_env(SOLAR_ROUTER_AGY_GH_CONFIG_DIR=str(tmp_path)), clear=True):
+    with patch.dict(os.environ, _agy_env(SOLAR_ROUTER_GH_CONFIG_DIR=str(tmp_path)), clear=True):
         assert AgyProvider().static_network_check(tmp_path, tmp_path)["status"] == "ok"
         allow = native_agy_settings()["permissions"]["allow"]
         assert "read_url(github.com)" in allow and f"read_file({tmp_path})" in allow
@@ -76,7 +76,7 @@ def test_agy_with_a_gh_config_dir_gets_network_read_access_and_the_path_only(tmp
 
 def test_agy_ignores_a_relative_missing_or_empty_gh_config_dir(tmp_path):
     for value in ("relative/dir", str(tmp_path / "missing"), str(tmp_path)):  # tmp_path has no hosts.yml
-        with patch.dict(os.environ, _agy_env(SOLAR_ROUTER_AGY_GH_CONFIG_DIR=value), clear=True):
+        with patch.dict(os.environ, _agy_env(SOLAR_ROUTER_GH_CONFIG_DIR=value), clear=True):
             assert AgyProvider().static_network_check(tmp_path, tmp_path)["status"] == "blocked", value
             assert "GH_CONFIG_DIR" not in AgyProvider().prepare_env({})
 
