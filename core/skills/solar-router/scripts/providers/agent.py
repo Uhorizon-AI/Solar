@@ -31,7 +31,9 @@ class AgentProvider(BaseProvider):
 
     def static_network_check(self, home, workspace):
         """Cursor's sandbox allows only the hosts in `networkPolicy.allow` of `.cursor/sandbox.json`."""
-        from .claude import GITHUB_HOSTS
+        from .base import GITHUB_HOSTS
+        if os.getenv("SOLAR_ROUTER_AGENT_CMD") or os.getenv("SOLAR_AI_AGENT_CMD"):
+            return {"status": "unknown", "detail": "the launch command is overridden; Solar does not know its sandbox", "where": "SOLAR_ROUTER_AGENT_CMD"}
         files = [workspace / ".cursor" / "sandbox.json", home / ".cursor" / "sandbox.json"]
         allowed = set()
         for path in files:

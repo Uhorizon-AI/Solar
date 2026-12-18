@@ -111,8 +111,9 @@ fi
 echo ""
 echo "  GitHub network (shell sandbox of each client):"
 # Same environment a task runs with: the workspace .env (e.g. SOLAR_ROUTER_GH_CONFIG_DIR), in a subshell.
-( set -a; [[ -f "$SOLAR_WORKSPACE/.env" ]] && source "$SOLAR_WORKSPACE/.env"; set +a
-  $PYTHON "$SCRIPT_DIR/network_preflight.py" 2>/dev/null ) || true
+NETWORK_OUT="$( set -a; [[ -f "$SOLAR_WORKSPACE/.env" ]] && source "$SOLAR_WORKSPACE/.env"; set +a
+  $PYTHON "$SCRIPT_DIR/network_preflight.py" 2>/dev/null )" || true
+if [[ -n "$NETWORK_OUT" ]]; then echo "$NETWORK_OUT"; else echo "  (check unavailable: run network_preflight.py to see why)"; fi
 
 # ---------------------------------------------------------------------------
 # 2. In-flight processes (start without matching end)

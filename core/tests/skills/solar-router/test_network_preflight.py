@@ -14,15 +14,49 @@ from providers.codex import CodexProvider
 def test_claude_default_sandbox_excludes_only_read_only_github_commands(tmp_path):
     settings = native_sandbox_settings()
     sandbox = settings["sandbox"]
-    assert "gh issue list *" in sandbox["excludedCommands"] and "git ls-remote *" in sandbox["excludedCommands"]
+    assert "gh issue list *" in sandbox["excludedCommands"]
     for risky in ("merge", "push", "delete", "create", "edit", "close"):
         assert not any(risky in c for c in sandbox["excludedCommands"]), risky
+    # A wildcard must come after a whole read verb. `gh api` and `git` take options that write
+    # (`-X POST`, `--input`) or run a program (`--upload-pack`, `ext::`), so they only appear exact.
+    for pattern in sandbox["excludedCommands"]:
+        if pattern.endswith("*"):
+            assert pattern.startswith(("gh issue ", "gh pr ", "gh run ")) and pattern.endswith((" list *", " view *", " checks *")), pattern
+        else:
+            assert pattern == "gh api rate_limit", pattern
+        assert not pattern.startswith("git "), pattern
     assert all(f"Bash({c})" in settings["permissions"]["allow"] for c in sandbox["excludedCommands"])
     assert sandbox["allowUnsandboxedCommands"] is False and sandbox["enabled"] is True
     with patch.dict(os.environ, {}, clear=False):
         os.environ.pop("SOLAR_ROUTER_CLAUDE_CMD", None)
         os.environ.pop("SOLAR_AI_CLAUDE_CMD", None)
         assert ClaudeProvider().static_network_check(tmp_path, tmp_path)["status"] == "ok"
+
+
+def test_codex_and_cursor_command_override_is_unknown(tmp_path):
+    for var, provider in (("SOLAR_ROUTER_CODEX_CMD", CodexProvider), ("SOLAR_AI_AGENT_CMD", AgentProvider)):
+        with patch.dict(os.environ, {var: "x"}):
+            assert provider().static_network_check(tmp_path, tmp_path)["status"] == "unknown", var
+
+
+def test_agy_drops_inherited_github_tokens_when_the_dir_is_set(tmp_path):
+    gh_dir = tmp_path / "gh"
+    gh_dir.mkdir()
+    (gh_dir / "hosts.yml").write_text("github.com: {}\n")
+    inherited = {n: "sentinel-" + n for n in ("GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN")}
+    with patch.dict(os.environ, _agy_env(SOLAR_ROUTER_GH_CONFIG_DIR=str(gh_dir)), clear=True):
+        env = AgyProvider().prepare_env({**inherited, "KEEP": "1"})
+    assert env["GH_CONFIG_DIR"] == str(gh_dir) and env["KEEP"] == "1"
+    assert not any(n in env for n in inherited)
+    with patch.dict(os.environ, _agy_env(), clear=True):  # no dir: the environment is left alone
+        assert AgyProvider().prepare_env(dict(inherited))["GH_TOKEN"] == "sentinel-GH_TOKEN"
+
+
+def test_agy_says_when_the_dir_is_set_but_ignored(tmp_path):
+    with patch.dict(os.environ, _agy_env(SOLAR_ROUTER_GH_CONFIG_DIR="relative/dir"), clear=True):
+        assert "ignored" in AgyProvider().static_network_check(tmp_path, tmp_path)["detail"]
+    with patch.dict(os.environ, _agy_env(), clear=True):
+        assert "ignored" not in AgyProvider().static_network_check(tmp_path, tmp_path)["detail"]
 
 
 def test_claude_command_override_is_unknown(tmp_path):

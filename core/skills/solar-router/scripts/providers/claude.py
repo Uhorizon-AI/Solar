@@ -7,12 +7,14 @@ from cli_permissions import Finding, MCP_READ_TOOLS, MCP_SERVER, MISSING, mcp_re
 from .base import BaseProvider, SOLAR_ROOT, SOLAR_WORKSPACE, env_int
 
 
-GITHUB_HOSTS = ["github.com", "api.github.com"]
 # Read-only GitHub commands that run outside Claude's sandbox, with the user's own login (`gh`
 # keeps its token in the macOS keychain, which the sandbox hides). Narrow on purpose: an excluded
-# command has the user's full access. No `gh pr merge`, no `git push`.
+# command has the user's full access, so only whole read verbs are listed. Not `gh api` with a
+# wildcard (it takes `-X POST`, `--input`, a path that climbs out of the endpoint) and not
+# `git ls-remote *` (`--upload-pack=<cmd>` and `ext::` run a program). The exact `gh api rate_limit`
+# has no wildcard, so nothing can be appended to it. Git over HTTPS stays inside the sandbox.
 GITHUB_READ_COMMANDS = ["gh issue list *", "gh issue view *", "gh pr list *", "gh pr view *", "gh pr checks *",
-                        "gh run list *", "gh run view *", "gh api rate_limit*", "git ls-remote *"]
+                        "gh run list *", "gh run view *", "gh api rate_limit"]
 
 
 def native_sandbox_settings() -> dict:
@@ -53,8 +55,8 @@ class ClaudeProvider(BaseProvider):
         if os.getenv("SOLAR_ROUTER_CLAUDE_CMD") or os.getenv("SOLAR_AI_CLAUDE_CMD"):
             return {"status": "unknown", "detail": "the launch command is overridden; Solar does not know its sandbox", "where": "SOLAR_ROUTER_CLAUDE_CMD"}
         excluded = native_sandbox_settings()["sandbox"].get("excludedCommands", [])
-        if all(c in excluded for c in ("gh issue list *", "git ls-remote *")):
-            return {"status": "ok", "detail": "read-only gh/git commands run outside the sandbox with your login (sandbox.excludedCommands)", "where": "providers/claude.py GITHUB_READ_COMMANDS"}
+        if all(c in excluded for c in GITHUB_READ_COMMANDS):
+            return {"status": "ok", "detail": "read-only gh commands run outside the sandbox with your login (sandbox.excludedCommands)", "where": "providers/claude.py GITHUB_READ_COMMANDS"}
         return {"status": "blocked", "detail": "the shell has no network and no keychain", "where": "providers/claude.py GITHUB_READ_COMMANDS"}
 
     def ask_prefix(self):

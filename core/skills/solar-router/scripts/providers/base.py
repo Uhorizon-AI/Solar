@@ -111,6 +111,9 @@ STATE_HOME_GRANTS: Dict[str, StateHomeGrant] = {
 }
 
 
+GITHUB_HOSTS = ["github.com", "api.github.com"]
+
+
 class BaseProvider(ABC):
     name: str = ""
     default_cmd: str = ""

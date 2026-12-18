@@ -52,6 +52,8 @@ class CodexProvider(BaseProvider):
         Solar passes `approval_policy="never"`, so nobody can approve an escalation at run time:
         the setting has to be on before the task starts.
         """
+        if os.getenv("SOLAR_ROUTER_CODEX_CMD") or os.getenv("SOLAR_AI_CODEX_CMD"):
+            return {"status": "unknown", "detail": "the launch command is overridden; Solar does not know its sandbox", "where": "SOLAR_ROUTER_CODEX_CMD"}
         path = pathlib.Path(os.getenv("CODEX_HOME") or home / ".codex") / "config.toml"
         where = f"{path} [sandbox_workspace_write] network_access"
         config = read_toml(path)

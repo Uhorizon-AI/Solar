@@ -11,6 +11,7 @@ from .base import BaseProvider, SOLAR_WORKSPACE
 _PRINT_FLAGS = frozenset({"-p", "--print", "--prompt"})
 
 
+GH_TOKEN_VARS = ("GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN")
 GH_CONFIG_DIR_VAR = "SOLAR_ROUTER_GH_CONFIG_DIR"
 
 
@@ -80,6 +81,10 @@ class AgyProvider(BaseProvider):
         env = super().prepare_env(base_env)
         gh_dir = gh_config_dir()
         if gh_dir:
+            # gh gives these variables priority over hosts.yml: an inherited write token would
+            # silently replace the read-only one the user set up for this client.
+            for name in GH_TOKEN_VARS:
+                env.pop(name, None)
             env["GH_CONFIG_DIR"] = gh_dir
         return env
 
@@ -124,9 +129,12 @@ class AgyProvider(BaseProvider):
         if os.getenv("SOLAR_ROUTER_AGY_CMD") or os.getenv("SOLAR_AI_AGY_CMD"):
             return {"status": "unknown", "detail": "the launch command is overridden; Solar does not know its sandbox", "where": "SOLAR_ROUTER_AGY_CMD"}
         if gh_config_dir():
-            return {"status": "ok", "detail": f"{GH_CONFIG_DIR_VAR} points to a gh config dir (read_url + read_file + GH_CONFIG_DIR); token not opened",
+            return {"status": "ok", "detail": f"{GH_CONFIG_DIR_VAR} points to a gh config dir (read_url + read_file + GH_CONFIG_DIR); configuration found, token not opened or tested",
                     "where": GH_CONFIG_DIR_VAR}
-        return {"status": "blocked", "detail": "no network and no keychain for gh/git; set a gh config dir with a read-only token",
+        if (os.getenv(GH_CONFIG_DIR_VAR) or "").strip():
+            return {"status": "blocked", "detail": f"{GH_CONFIG_DIR_VAR} is set but ignored: it must be an absolute path to a directory that holds hosts.yml",
+                    "where": GH_CONFIG_DIR_VAR}
+        return {"status": "blocked", "detail": "no network and no keychain for gh; set a gh config dir with a read-only token",
                 "where": f"{GH_CONFIG_DIR_VAR} in .env (absolute path to a dir with hosts.yml), or route GitHub tasks to another client"}
 
     def static_permission_checks(self, home, workspace):
