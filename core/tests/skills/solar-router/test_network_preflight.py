@@ -6,14 +6,18 @@ from unittest.mock import patch
 
 import network_preflight
 from providers.agent import AgentProvider
-from providers.agy import AgyProvider
+from providers.agy import AgyProvider, native_sandbox_settings as native_agy_settings
 from providers.claude import ClaudeProvider, native_sandbox_settings
 from providers.codex import CodexProvider
 
 
-def test_claude_default_sandbox_allows_only_github(tmp_path):
-    sandbox = native_sandbox_settings()["sandbox"]
-    assert sandbox["network"]["allowedDomains"] == ["github.com", "api.github.com"]
+def test_claude_default_sandbox_excludes_only_read_only_github_commands(tmp_path):
+    settings = native_sandbox_settings()
+    sandbox = settings["sandbox"]
+    assert "gh issue list *" in sandbox["excludedCommands"] and "git ls-remote *" in sandbox["excludedCommands"]
+    for risky in ("merge", "push", "delete", "create", "edit", "close"):
+        assert not any(risky in c for c in sandbox["excludedCommands"]), risky
+    assert all(f"Bash({c})" in settings["permissions"]["allow"] for c in sandbox["excludedCommands"])
     assert sandbox["allowUnsandboxedCommands"] is False and sandbox["enabled"] is True
     with patch.dict(os.environ, {}, clear=False):
         os.environ.pop("SOLAR_ROUTER_CLAUDE_CMD", None)
@@ -45,9 +49,41 @@ def test_cursor_needs_both_hosts_in_sandbox_json(tmp_path):
     assert AgentProvider().static_network_check(tmp_path, tmp_path / "ws")["status"] == "ok"
 
 
-def test_agy_is_blocked_and_says_where_to_route(tmp_path):
-    row = AgyProvider().static_network_check(tmp_path, tmp_path)
-    assert row["status"] == "blocked" and "codex" in row["where"]
+def _agy_env(**extra):
+    env = {k: v for k, v in os.environ.items() if k not in ("SOLAR_ROUTER_AGY_GH_CONFIG_DIR", "SOLAR_ROUTER_AGY_CMD", "SOLAR_AI_AGY_CMD")}
+    env.update(extra)
+    return env
+
+
+def test_agy_is_blocked_without_a_gh_config_dir(tmp_path):
+    with patch.dict(os.environ, _agy_env(), clear=True):
+        row = AgyProvider().static_network_check(tmp_path, tmp_path)
+        assert row["status"] == "blocked" and "SOLAR_ROUTER_AGY_GH_CONFIG_DIR" in row["where"]
+        assert "read_url(github.com)" not in json.dumps(native_agy_settings())
+        assert "GH_CONFIG_DIR" not in AgyProvider().prepare_env({})
+
+
+def test_agy_with_a_gh_config_dir_gets_network_read_access_and_the_path_only(tmp_path):
+    (tmp_path / "hosts.yml").write_text("github.com:\n  oauth_token: SENTINEL-NOT-TO-LEAK\n")
+    with patch.dict(os.environ, _agy_env(SOLAR_ROUTER_AGY_GH_CONFIG_DIR=str(tmp_path)), clear=True):
+        assert AgyProvider().static_network_check(tmp_path, tmp_path)["status"] == "ok"
+        allow = native_agy_settings()["permissions"]["allow"]
+        assert "read_url(github.com)" in allow and f"read_file({tmp_path})" in allow
+        assert AgyProvider().prepare_env({})["GH_CONFIG_DIR"] == str(tmp_path)
+        everything = json.dumps(native_agy_settings()) + json.dumps(AgyProvider().prepare_env({})) + AgyProvider().build_default_cmd()
+        assert "SENTINEL-NOT-TO-LEAK" not in everything  # Solar never opens hosts.yml
+
+
+def test_agy_ignores_a_relative_missing_or_empty_gh_config_dir(tmp_path):
+    for value in ("relative/dir", str(tmp_path / "missing"), str(tmp_path)):  # tmp_path has no hosts.yml
+        with patch.dict(os.environ, _agy_env(SOLAR_ROUTER_AGY_GH_CONFIG_DIR=value), clear=True):
+            assert AgyProvider().static_network_check(tmp_path, tmp_path)["status"] == "blocked", value
+            assert "GH_CONFIG_DIR" not in AgyProvider().prepare_env({})
+
+
+def test_agy_command_override_is_unknown(tmp_path):
+    with patch.dict(os.environ, _agy_env(SOLAR_ROUTER_AGY_CMD="agy --sandbox"), clear=True):
+        assert AgyProvider().static_network_check(tmp_path, tmp_path)["status"] == "unknown"
 
 
 def test_main_exits_1_when_a_client_is_blocked(capsys):

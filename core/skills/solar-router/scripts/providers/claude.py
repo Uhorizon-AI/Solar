@@ -8,6 +8,11 @@ from .base import BaseProvider, SOLAR_ROOT, SOLAR_WORKSPACE, env_int
 
 
 GITHUB_HOSTS = ["github.com", "api.github.com"]
+# Read-only GitHub commands that run outside Claude's sandbox, with the user's own login (`gh`
+# keeps its token in the macOS keychain, which the sandbox hides). Narrow on purpose: an excluded
+# command has the user's full access. No `gh pr merge`, no `git push`.
+GITHUB_READ_COMMANDS = ["gh issue list *", "gh issue view *", "gh pr list *", "gh pr view *", "gh pr checks *",
+                        "gh run list *", "gh run view *", "gh api rate_limit*", "git ls-remote *"]
 
 
 def native_sandbox_settings() -> dict:
@@ -21,15 +26,17 @@ def native_sandbox_settings() -> dict:
     what a non-interactive run cannot ask for: the Solar MCP, web access and reading the
     framework, which lives outside the workspace. The root is absolute, so the rule starts
     with two slashes (`Read(//path/**)`); with one it would be relative to the project.
-    The shell may reach GitHub and nothing else (`network.allowedDomains`); `gh` is a Go
-    binary, so on macOS `enableWeakerNetworkIsolation` lets it verify TLS through the system
-    trust service. Without both, an unattended task cannot run `gh` or `git` over HTTPS.
+    GitHub: `gh` needs the user's keychain token and `trustd`, both hidden by the sandbox, so
+    host allow lists do not fix it (reported by Claude Code users; confirm with the one-off task). The read-only
+    commands in GITHUB_READ_COMMANDS are excluded from the sandbox and pre-allowed, so an
+    unattended run can use them; everything else stays sandboxed.
     """
     return {
         "sandbox": {"enabled": True, "autoAllowBashIfSandboxed": True, "allowUnsandboxedCommands": False,
                     "failIfUnavailable": True,
-                    "network": {"allowedDomains": list(GITHUB_HOSTS)}, "enableWeakerNetworkIsolation": True},
-        "permissions": {"allow": ["mcp__solar", "WebSearch", "WebFetch", f"Read(//{str(SOLAR_ROOT).lstrip('/')}/**)"]},
+                    "excludedCommands": list(GITHUB_READ_COMMANDS)},
+        "permissions": {"allow": ["mcp__solar", "WebSearch", "WebFetch", f"Read(//{str(SOLAR_ROOT).lstrip('/')}/**)",
+                                  *[f"Bash({c})" for c in GITHUB_READ_COMMANDS]]},
     }
 
 
@@ -45,10 +52,10 @@ class ClaudeProvider(BaseProvider):
     def static_network_check(self, home, workspace):
         if os.getenv("SOLAR_ROUTER_CLAUDE_CMD") or os.getenv("SOLAR_AI_CLAUDE_CMD"):
             return {"status": "unknown", "detail": "the launch command is overridden; Solar does not know its sandbox", "where": "SOLAR_ROUTER_CLAUDE_CMD"}
-        domains = native_sandbox_settings()["sandbox"].get("network", {}).get("allowedDomains", [])
-        if all(h in domains for h in GITHUB_HOSTS):
-            return {"status": "ok", "detail": f"sandbox.network.allowedDomains = {', '.join(domains)}", "where": "providers/claude.py native_sandbox_settings()"}
-        return {"status": "blocked", "detail": "the shell has no network", "where": "providers/claude.py native_sandbox_settings()"}
+        excluded = native_sandbox_settings()["sandbox"].get("excludedCommands", [])
+        if all(c in excluded for c in ("gh issue list *", "git ls-remote *")):
+            return {"status": "ok", "detail": "read-only gh/git commands run outside the sandbox with your login (sandbox.excludedCommands)", "where": "providers/claude.py GITHUB_READ_COMMANDS"}
+        return {"status": "blocked", "detail": "the shell has no network and no keychain", "where": "providers/claude.py GITHUB_READ_COMMANDS"}
 
     def ask_prefix(self):
         return ["-p", "--no-session-persistence"]
