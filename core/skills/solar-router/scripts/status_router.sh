@@ -110,7 +110,9 @@ fi
 # ---------------------------------------------------------------------------
 echo ""
 echo "  GitHub network (shell sandbox of each client):"
-$PYTHON "$SCRIPT_DIR/network_preflight.py" 2>/dev/null || true
+# Same environment a task runs with: the workspace .env (e.g. SOLAR_ROUTER_GH_CONFIG_DIR), in a subshell.
+( set -a; [[ -f "$SOLAR_WORKSPACE/.env" ]] && source "$SOLAR_WORKSPACE/.env"; set +a
+  $PYTHON "$SCRIPT_DIR/network_preflight.py" 2>/dev/null ) || true
 
 # ---------------------------------------------------------------------------
 # 2. In-flight processes (start without matching end)

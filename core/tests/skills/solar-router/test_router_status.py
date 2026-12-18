@@ -287,3 +287,16 @@ def test_status_lists_github_network_per_client(status_env):
     status_env["SOLAR_ROUTER_PROVIDER_PRIORITY"] = "codex"
     proc = _run_status(status_env)
     assert "GitHub network" in proc.stdout and "codex:" in proc.stdout.split("GitHub network")[1], proc.stdout
+
+
+def test_status_reads_the_gh_config_dir_from_the_workspace_env(status_env, tmp_path):
+    status_env["SOLAR_ROUTER_PROVIDER_PRIORITY"] = "agy"
+    status_env.pop("SOLAR_ROUTER_GH_CONFIG_DIR", None)
+    out = _run_status(status_env).stdout.split("GitHub network")[1]
+    assert "❌ agy" in out, out
+    gh_dir = tmp_path / "gh"
+    gh_dir.mkdir()
+    (gh_dir / "hosts.yml").write_text("github.com: {}\n")
+    (Path(status_env["SOLAR_WORKSPACE"]) / ".env").write_text(f'SOLAR_ROUTER_GH_CONFIG_DIR="{gh_dir}"\n')
+    out = _run_status(status_env).stdout.split("GitHub network")[1]
+    assert "✅ agy" in out, out
