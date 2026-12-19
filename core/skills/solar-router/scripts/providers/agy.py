@@ -18,8 +18,8 @@ GH_CONFIG_DIR_VAR = "SOLAR_ROUTER_GH_CONFIG_DIR"
 def gh_config_dir():
     """The `gh` config directory the user chose (SOLAR_ROUTER_GH_CONFIG_DIR), or None.
 
-    Opt-in, and used today only for Antigravity: Codex and Cursor keep their own login and Claude its
-    excluded commands, so tasks that write keep working. Solar only passes the path: it never opens `hosts.yml`, never copies or moves the token
+    Opt-in, and used today only for Antigravity: Codex and Cursor keep their own login, so tasks
+    that write keep working. Solar only passes the path: it never opens `hosts.yml`, never copies or moves the token
     and never puts it in an environment. Antigravity's sandbox hides the keychain where `gh` keeps
     its login, so the user keeps a dedicated, read-only token in a directory of their own choice.
     A relative path, a missing directory or a directory without `hosts.yml` is ignored.

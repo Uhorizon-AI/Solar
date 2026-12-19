@@ -59,7 +59,7 @@ def _run_status(env, *args):
 
 
 def _providers_block(out: str) -> list[str]:
-    block = out.split("Providers:")[1].split("GitHub network")[0]
+    block = out.split("Providers:")[1].split("In-flight:")[0]
     return [line.strip() for line in block.splitlines() if line.strip()]
 
 
@@ -300,3 +300,9 @@ def test_status_reads_the_gh_config_dir_from_the_workspace_env(status_env, tmp_p
     (Path(status_env["SOLAR_WORKSPACE"]) / ".env").write_text(f'SOLAR_ROUTER_GH_CONFIG_DIR="{gh_dir}"\n')
     out = _run_status(status_env).stdout.split("GitHub network")[1]
     assert "✅ agy" in out, out
+
+
+def test_github_network_comes_after_in_flight(status_env):
+    """`solar status --verbose` keeps the first 20 lines: tasks in flight must not be pushed out."""
+    out = _run_status(status_env).stdout
+    assert out.index("In-flight:") < out.index("GitHub network")
