@@ -333,7 +333,7 @@ if [[ "$VERBOSE" == true ]]; then
     bash "$orch_script" 2>/dev/null || true
   fi
   if [[ -f "$(solar_core_dir)/skills/solar-router/scripts/status_router.sh" ]]; then
-    bash "$(solar_core_dir)/skills/solar-router/scripts/status_router.sh" 2>/dev/null | head -20 || true
+    bash "$(solar_core_dir)/skills/solar-router/scripts/status_router.sh" 2>/dev/null | head -40 || true
     [[ -n "$router_detail" ]] && echo "router stale: $router_detail"
   fi
   if [[ -f "$SOLAR_WORKSPACE/.cursor/mcp.json" ]]; then
