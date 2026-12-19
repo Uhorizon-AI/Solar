@@ -10,7 +10,7 @@ import unittest
 from unittest.mock import MagicMock, patch
 
 from providers.base import BaseProvider, SOLAR_WORKSPACE, SOLAR_ROOT, FALLBACK_PATHS
-from providers.claude import ClaudeProvider, GITHUB_READ_COMMANDS, native_sandbox_settings
+from providers.claude import ClaudeProvider, native_sandbox_settings
 from providers.codex import CodexProvider
 from providers.agy import AgyProvider, native_sandbox_settings as native_agy_settings
 from providers.agent import AgentProvider
@@ -466,8 +466,7 @@ class TestClaudeProvider(unittest.TestCase):
         settings = json.loads(argv[argv.index("--settings") + 1])
         self.assertEqual(settings["sandbox"], {"enabled": True, "autoAllowBashIfSandboxed": True,
                                                "allowUnsandboxedCommands": False,
-                                               "failIfUnavailable": True,
-                                               "excludedCommands": GITHUB_READ_COMMANDS})
+                                               "failIfUnavailable": True})
         self.assertIn("mcp__solar", settings["permissions"]["allow"])  # a headless run cannot ask for it
 
     def test_the_sandbox_refuses_to_start_unconfined(self):

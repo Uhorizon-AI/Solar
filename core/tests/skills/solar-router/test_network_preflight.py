@@ -11,26 +11,16 @@ from providers.claude import ClaudeProvider, native_sandbox_settings
 from providers.codex import CodexProvider
 
 
-def test_claude_default_sandbox_excludes_only_read_only_github_commands(tmp_path):
+def test_claude_has_no_github_and_says_to_use_codex(tmp_path):
     settings = native_sandbox_settings()
-    sandbox = settings["sandbox"]
-    assert "gh issue list *" in sandbox["excludedCommands"]
-    for risky in ("merge", "push", "delete", "create", "edit", "close"):
-        assert not any(risky in c for c in sandbox["excludedCommands"]), risky
-    # A wildcard must come after a whole read verb. `gh api` and `git` take options that write
-    # (`-X POST`, `--input`) or run a program (`--upload-pack`, `ext::`), so they only appear exact.
-    for pattern in sandbox["excludedCommands"]:
-        if pattern.endswith("*"):
-            assert pattern.startswith(("gh issue ", "gh pr ", "gh run ")) and pattern.endswith((" list *", " view *", " checks *")), pattern
-        else:
-            assert pattern == "gh api rate_limit", pattern
-        assert not pattern.startswith("git "), pattern
-    assert all(f"Bash({c})" in settings["permissions"]["allow"] for c in sandbox["excludedCommands"])
-    assert sandbox["allowUnsandboxedCommands"] is False and sandbox["enabled"] is True
+    assert "excludedCommands" not in settings["sandbox"]  # nothing runs outside Claude's sandbox
+    assert settings["sandbox"]["allowUnsandboxedCommands"] is False and settings["sandbox"]["enabled"] is True
+    assert not any(a.startswith("Bash(") for a in settings["permissions"]["allow"])
     with patch.dict(os.environ, {}, clear=False):
         os.environ.pop("SOLAR_ROUTER_CLAUDE_CMD", None)
         os.environ.pop("SOLAR_AI_CLAUDE_CMD", None)
-        assert ClaudeProvider().static_network_check(tmp_path, tmp_path)["status"] == "ok"
+        row = ClaudeProvider().static_network_check(tmp_path, tmp_path)
+    assert row["status"] == "blocked" and "Codex" in row["detail"]
 
 
 def test_codex_and_cursor_command_override_is_unknown(tmp_path):
