@@ -281,3 +281,28 @@ def test_last_limits_the_listing(status_env):
             store.audit_append(_start(f"run{i}0000-x", request_id=f"r{i}", ts=f"2026-10-28T10:00:0{i}+00:00"))
     last = _run_status(status_env, "--last", "2").stdout.split("Last 2 executions:")[1]
     assert last.count("router=") == 2 and "run20000" in last and "run00000" not in last
+
+
+def test_status_lists_github_network_per_client(status_env):
+    status_env["SOLAR_ROUTER_PROVIDER_PRIORITY"] = "codex"
+    proc = _run_status(status_env)
+    assert "GitHub network" in proc.stdout and "codex:" in proc.stdout.split("GitHub network")[1], proc.stdout
+
+
+def test_status_reads_the_gh_config_dir_from_the_workspace_env(status_env, tmp_path):
+    status_env["SOLAR_ROUTER_PROVIDER_PRIORITY"] = "agy"
+    status_env.pop("SOLAR_ROUTER_GH_CONFIG_DIR", None)
+    out = _run_status(status_env).stdout.split("GitHub network")[1]
+    assert "❌ agy" in out, out
+    gh_dir = tmp_path / "gh"
+    gh_dir.mkdir()
+    (gh_dir / "hosts.yml").write_text("github.com: {}\n")
+    (Path(status_env["SOLAR_WORKSPACE"]) / ".env").write_text(f'SOLAR_ROUTER_GH_CONFIG_DIR="{gh_dir}"\n')
+    out = _run_status(status_env).stdout.split("GitHub network")[1]
+    assert "✅ agy" in out, out
+
+
+def test_github_network_comes_after_in_flight(status_env):
+    """`solar status --verbose` keeps the first 20 lines: tasks in flight must not be pushed out."""
+    out = _run_status(status_env).stdout
+    assert out.index("In-flight:") < out.index("GitHub network")

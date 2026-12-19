@@ -35,6 +35,12 @@ class ClaudeProvider(BaseProvider):
         settings = shlex.quote(json.dumps(native_sandbox_settings(), separators=(",", ":")))
         return f"claude -p --permission-mode acceptEdits --settings {settings} --no-session-persistence"
 
+    def static_network_check(self, home, workspace):
+        if os.getenv("SOLAR_ROUTER_CLAUDE_CMD") or os.getenv("SOLAR_AI_CLAUDE_CMD"):
+            return {"status": "unknown", "detail": "the launch command is overridden; Solar does not know its sandbox", "where": "SOLAR_ROUTER_CLAUDE_CMD"}
+        return {"status": "blocked", "detail": "the shell has no network and no keychain; no safe way to open it yet, route GitHub tasks to Codex",
+                "where": "provider priority in .env (SOLAR_ROUTER_PROVIDER_PRIORITY)"}
+
     def ask_prefix(self):
         return ["-p", "--no-session-persistence"]
 
