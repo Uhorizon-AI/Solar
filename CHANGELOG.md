@@ -6,6 +6,8 @@ The format is based on Keep a Changelog.
 
 ## [Unreleased]
 
+## [0.67.1] - 2026-12-20
+
 ### Fixed
 - router: `solar status` shows, per client, whether its shell can reach GitHub (`network_preflight.py`, read from each client's own settings: Codex `network_access`, Cursor `networkPolicy.allow`; Antigravity needs `SOLAR_ROUTER_GH_CONFIG_DIR`, see below; Claude has none: route GitHub tasks to Codex). Before, with `approval_policy="never"` the sandbox refused every escalation and recurring tasks that call `gh` failed the next morning, with no warning.
 - router: opt-in GitHub access for Antigravity tasks. `SOLAR_ROUTER_GH_CONFIG_DIR` (absolute path to a `gh` config directory that the user created, with a dedicated read-only token; applied only to agy for now, because Codex and Cursor keep their own login so tasks that write keep working) makes the agy launch add `GH_CONFIG_DIR`, `read_url(github.com)` and `read_file(<dir>)`; unset, missing or without `hosts.yml`, the launch is unchanged. With it set, inherited `GH_TOKEN`/`GITHUB_TOKEN` (and Enterprise) are removed from that launch so a write token cannot override the read-only one. Solar passes the path only: it never opens, copies or exports the token. Measured: with these three, `gh issue list` works inside Antigravity's sandbox; `git` over HTTPS still needs `gh auth git-credential` in the user's own git configuration.
