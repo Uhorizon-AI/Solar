@@ -279,11 +279,14 @@ def test_a_stuck_sender_never_holds_the_supervisor_and_is_ended_with_its_childre
     _sender(tmp_path, monkeypatch, f'#!/bin/bash\nsleep 300 &\necho $! > "{pidfile}"\nwait\n')
     _queue_waiting(rig)
     sup = rig.build()
-    sup.NOTIFY_TIMEOUT = 2.0
+    sup.NOTIFY_TIMEOUT = 6.0                      # long enough for a loaded runner to start bash and write the pid
     started = time.monotonic()
     sup._fill()                                   # the claim finds the wait and the notice starts on its own thread
     assert time.monotonic() - started < 1.5       # a sender that hangs for seconds does not hold the pass
     settle(sup)
+    pid_deadline = time.monotonic() + 5
+    while not pidfile.exists() and time.monotonic() < pid_deadline:
+        time.sleep(0.05)
     child = int(pidfile.read_text())
     deadline = time.monotonic() + 5
     while time.monotonic() < deadline:
