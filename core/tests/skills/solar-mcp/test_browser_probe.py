@@ -14,6 +14,7 @@ def test_browser_probe_reads_the_fixture_with_a_disposable_profile(solar_env, mo
                             if arg.startswith("--user-data-dir=")))
         assert profile.is_dir()
         assert "--headless" in argv
+        assert "--use-mock-keychain" in argv and "--password-store=basic" in argv
         assert "--dump-dom" in argv
         assert argv[-1].startswith("data:text/html,")
         assert options["timeout"] == 20

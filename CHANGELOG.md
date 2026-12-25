@@ -6,6 +6,9 @@ The format is based on Keep a Changelog.
 
 ## [Unreleased]
 
+### Fixed
+- browser (#227): `browser.probe` starts its disposable Chrome with a mock keychain on macOS and the basic password store on Linux, so it does not use the system secret store
+
 ## [0.67.1] - 2026-12-20
 
 ### Fixed
