@@ -6,6 +6,8 @@ The format is based on Keep a Changelog.
 
 ## [Unreleased]
 
+## [0.67.2] - 2026-12-25
+
 ### Fixed
 - browser (#227): `browser.probe` starts its disposable Chrome with a mock keychain on macOS and the basic password store on Linux, so it does not use the system secret store
 - gateway: `POST /webhook/telegram` requires the secret that `set_telegram_webhook.sh` registers with Telegram and only accepts allowed chats. The secret is derived from the bot token: nothing to configure. With `SOLAR_GATEWAY_CLAIM_TELEGRAM=true`, restarting the gateway (`setup_transport_gateway.sh --restart`) registers it again; `ensure` retries if Telegram cannot be reached then. A webhook set by hand needs that setting and that restart. Set `TELEGRAM_CHAT_ID` or `TELEGRAM_ALLOWED_CHAT_IDS`, or no chat is accepted
