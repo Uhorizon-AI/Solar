@@ -568,8 +568,12 @@ rebind
 
 # setup prepends its system PATH, so use exported functions for isolation.
 export FAKE_BIN
+# The store holds the good token and .env a stale one: setup must ask Telegram with the stored one.
+printf 'TELEGRAM_BOT_TOKEN=stored-token\n' >"$TMP/secrets-store.env"
+chmod 600 "$TMP/secrets-store.env"
 curl() {
   if [[ "$*" == *api.telegram.org* ]]; then
+    printf '%s\n' "$*" >>"$FAKE_BIN/telegram-calls.log"
     echo '{"ok":true,"result":{"url":""}}'
   else
     command curl "$@"
@@ -589,6 +593,7 @@ TG_OUT="$(
   PATH="$FAKE_BIN:$PATH" \
   SOLAR_WORKSPACE="$WS" \
   SOLAR_ROOT="$SOLAR_ROOT" \
+  SOLAR_SECRETS_FILE="$TMP/secrets-store.env" \
   SOLAR_GATEWAY_FORCE_TELEGRAM_FAIL=1 \
   bash "$SETUP" 2>&1
 )"
@@ -596,6 +601,12 @@ TG_CODE=$?
 set -e
 unset -f curl nohup
 
+if grep -q 'botstored-token/' "$FAKE_BIN/telegram-calls.log" 2>/dev/null \
+  && ! grep -q 'bottest-token-not-real/' "$FAKE_BIN/telegram-calls.log"; then
+  pass "setup uses the stored bot token over a stale .env copy"
+else
+  fail "setup uses the stored bot token over a stale .env copy"
+fi
 if [[ "$TG_CODE" -ne 0 ]]; then
   pass "telegram force-fail exits non-zero"
 else
@@ -805,6 +816,41 @@ STUB
     bash -c 'source "$1"; gateway_telegram_lifecycle_setup' bash "$LIB"
   if [[ ! -f "$SET_CALLED" ]]; then pass "no setWebhook after $lookup_mode lookup"; else fail "unsafe claim"; fi
 done
+
+# Registering the webhook sends the secret the bridge will require, off the command line.
+cat >"$STUB_BIN/curl" <<'STUB'
+#!/usr/bin/env bash
+if [[ "$*" == *getWebhookInfo* ]]; then
+  [[ "${LOOKUP_DOWN:-}" == 1 ]] && exit 7
+  printf '{"ok":true,"result":{"url":"%s"}}\n' "${LIVE_URL:-}"
+else
+  printf '%s\n' "$*" >"$SET_CALLED.args"
+  cat >"$SET_CALLED.stdin"
+  echo '{"ok":true}'
+fi
+STUB
+TG_SECRET="$(TELEGRAM_BOT_TOKEN=test-token python3 "$CORE_ROOT/skills/solar-gateway/scripts/telegram_webhook_secret.py")"
+TG_PENDING="$(gateway_telegram_pending_path)"
+OWN_URL="https://solar-ai.uhorizon.ai/webhook/telegram"
+tg_secret_sent() {
+  [[ -n "$TG_SECRET" && "$(cat "$SET_CALLED.stdin" 2>/dev/null)" == "$TG_SECRET" ]] \
+    && grep -q -- "--data-urlencode secret_token@-" "$SET_CALLED.args" \
+    && ! grep -q "$TG_SECRET" "$SET_CALLED.args"
+}
+tg_lifecycle() {
+  rm -f "$SET_CALLED".*
+  PATH="$STUB_BIN:$PATH" LIVE_URL="$OWN_URL" LOOKUP_DOWN="$1" \
+    bash -c 'source "$1"; gateway_telegram_lifecycle_setup' bash "$LIB" >/dev/null 2>&1
+}
+rm -f "$SET_CALLED".* "$TG_PENDING"
+assert_ok "setWebhook registers on an empty URL" env PATH="$STUB_BIN:$PATH" bash "$SET_TG"
+if tg_secret_sent; then pass "setWebhook sends the derived secret through stdin"; else fail "setWebhook sends the derived secret through stdin"; fi
+
+# Upgrade: the URL is already Solar's, but Telegram does not have the secret yet.
+assert_ok "lifecycle survives a lookup failure while claiming" tg_lifecycle 1
+if [[ -f "$TG_PENDING" && ! -f "$SET_CALLED.stdin" ]]; then pass "failed lookup leaves the registration pending"; else fail "failed lookup leaves the registration pending"; fi
+assert_ok "lifecycle registers an already owned URL" tg_lifecycle 0
+if tg_secret_sent && [[ ! -f "$TG_PENDING" ]]; then pass "an owned URL is registered again and is no longer pending"; else fail "an owned URL is registered again and is no longer pending"; fi
 
 write_env "codex,claude"
 rebind
@@ -1094,8 +1140,10 @@ PY
   READY_PID=$!
   printf 'INF Starting metrics server on 127.0.0.1:%s/metrics\n' "$READY_PORT" >"$TMP/run/cloudflared.log"
   sleep 0.3
+  : >"$(gateway_telegram_pending_path)"
   set +e
-  HEALTHY_OUT="$(bash "$ENSURE" 2>&1)"
+  # Without a token the retry fails before any call to Telegram.
+  HEALTHY_OUT="$(TELEGRAM_BOT_TOKEN= bash "$ENSURE" 2>&1)"
   HEALTHY_CODE=$?
   set -e
   if [[ "$HEALTHY_CODE" -eq 0 ]] \
@@ -1107,6 +1155,15 @@ PY
     fail "healthy pass clears tunnel grace and leaves the same cloudflared (code=$HEALTHY_CODE)"
     printf '%s\n' "$HEALTHY_OUT" | sed 's/^/  /' >&2
   fi
+  if [[ "$HEALTHY_CODE" -eq 0 && -f "$(gateway_telegram_pending_path)" ]] \
+    && printf '%s' "$HEALTHY_OUT" | grep -q 'registration pending. Retrying' \
+    && printf '%s' "$HEALTHY_OUT" | grep -q 'still not registered'; then
+    pass "healthy pass retries a pending Telegram registration without stopping the gateway"
+  else
+    fail "healthy pass retries a pending Telegram registration without stopping the gateway"
+    printf '%s\n' "$HEALTHY_OUT" | sed 's/^/  /' >&2
+  fi
+  rm -f "$(gateway_telegram_pending_path)"
   kill "$READY_PID" 2>/dev/null || true
   wait "$READY_PID" 2>/dev/null || true
   READY_PID=""

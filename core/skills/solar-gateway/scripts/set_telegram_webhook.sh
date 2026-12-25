@@ -45,8 +45,12 @@ if [[ -n "$live" && "$live" != "$expected" ]]; then
   exit 1
 fi
 
-curl -fsS -X POST "https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/setWebhook" \
-  --data-urlencode "url=${expected}"
+# Telegram sends this value back on every update; the bridge rejects updates without it.
+# Read from stdin so this value is not in the process list (the bot token still is, in the URL).
+webhook_secret="$(TELEGRAM_BOT_TOKEN="$TELEGRAM_BOT_TOKEN" python3 "$SCRIPT_DIR/telegram_webhook_secret.py")"
+printf '%s' "$webhook_secret" | curl -fsS --connect-timeout 5 --max-time 10 -X POST "https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/setWebhook" \
+  --data-urlencode "url=${expected}" \
+  --data-urlencode "secret_token@-"
 
 echo ""
 echo "OK: webhook set to ${expected}"

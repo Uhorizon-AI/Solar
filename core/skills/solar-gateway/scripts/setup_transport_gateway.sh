@@ -105,6 +105,8 @@ if [[ -f "$ROOT_ENV_FILE" ]]; then
   # shellcheck source=/dev/null
   source "$ROOT_ENV_FILE"
   set +a
+  # A stale token left in .env must not replace the stored one: the bridge uses the stored one.
+  solar_load_installation_secrets
 fi
 
 # Refresh after .env reload

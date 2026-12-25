@@ -3,7 +3,7 @@
 solar-transport-gateway HTTP webhook bridge v3.
 
 Responsibilities:
-- Telegram: dedup + ACK fast, delegate to WS bridge with channel=telegram/mode=auto,
+- Telegram: check webhook secret and allowed chat, dedup + ACK fast, delegate to WS bridge with channel=telegram/mode=auto,
   handle decision.kind for direct_reply vs async flow.
 - n8n: delegate to WS bridge with channel=n8n/mode=auto,
   expose router v3 JSON directly (no legacy double-wrapper).
@@ -32,6 +32,11 @@ _PATHS_SCRIPTS = Path(__file__).resolve().parent.parent.parent / "solar-paths" /
 if str(_PATHS_SCRIPTS) not in sys.path:
     sys.path.insert(0, str(_PATHS_SCRIPTS))
 import solar_runtime  # noqa: E402
+
+_GATEWAY_SCRIPTS = Path(__file__).resolve().parent
+if str(_GATEWAY_SCRIPTS) not in sys.path:
+    sys.path.insert(0, str(_GATEWAY_SCRIPTS))
+import telegram_webhook_secret  # noqa: E402
 
 try:
     from websockets.client import connect
@@ -119,6 +124,32 @@ def check_n8n_secret(headers: Any) -> Optional[Tuple[int, Dict[str, Any]]]:
             {
                 "status": "failed",
                 "error": "invalid n8n webhook secret",
+                "bridge": BRIDGE_NAME,
+            },
+        )
+    return None
+
+
+def check_telegram_secret(headers: Any) -> Optional[Tuple[int, Dict[str, Any]]]:
+    """Return (status, body) unless the request proves it comes from the registered webhook."""
+    if not TELEGRAM_BOT_TOKEN:
+        return (
+            HTTPStatus.SERVICE_UNAVAILABLE,
+            {
+                "status": "failed",
+                "error": "Telegram not configured (set TELEGRAM_BOT_TOKEN)",
+                "bridge": BRIDGE_NAME,
+            },
+        )
+    sent = _header_get(headers, "X-Telegram-Bot-Api-Secret-Token") or ""
+    expected = telegram_webhook_secret.derive(TELEGRAM_BOT_TOKEN)
+    # Bytes: compare_digest raises on non-ASCII text, and the header is untrusted.
+    if not secrets.compare_digest(sent.encode("utf-8"), expected.encode("utf-8")):
+        return (
+            HTTPStatus.UNAUTHORIZED,
+            {
+                "status": "failed",
+                "error": "missing or invalid Telegram webhook secret",
                 "bridge": BRIDGE_NAME,
             },
         )
@@ -617,13 +648,16 @@ class WebhookHandler(BaseHTTPRequestHandler):
             )
             return
 
+        auth_fail = None
         if channel == "n8n":
             auth_fail = check_n8n_secret(self.headers)
-            if auth_fail is not None:
-                self._drain_body()
-                code, body = auth_fail
-                self.write_json(code, body)
-                return
+        elif channel == "telegram":
+            auth_fail = check_telegram_secret(self.headers)
+        if auth_fail is not None:
+            self._drain_body()
+            code, body = auth_fail
+            self.write_json(code, body)
+            return
 
         try:
             length = int(self.headers.get("Content-Length", "0"))
@@ -631,19 +665,21 @@ class WebhookHandler(BaseHTTPRequestHandler):
             update = json.loads(raw.decode("utf-8"))
 
             if channel == "telegram":
-                if not TELEGRAM_BOT_TOKEN:
+                parsed = parse_telegram_update(update)
+                if parsed is None:
+                    raise ValueError("Unsupported Telegram payload")
+
+                if not telegram_chat_allowed(parsed["chat_id"]):
+                    # 200 so Telegram does not retry. No reply: a stranger learns nothing.
                     self.write_json(
-                        HTTPStatus.SERVICE_UNAVAILABLE,
+                        HTTPStatus.OK,
                         {
                             "status": "failed",
-                            "error": "Telegram not configured (set TELEGRAM_BOT_TOKEN)",
+                            "error": "chat_not_allowed",
                             "bridge": BRIDGE_NAME,
                         },
                     )
                     return
-                parsed = parse_telegram_update(update)
-                if parsed is None:
-                    raise ValueError("Unsupported Telegram payload")
 
                 dedup_key = telegram_update_key(update)
                 if not reserve_telegram_update(dedup_key):

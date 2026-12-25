@@ -79,6 +79,10 @@ case "$check_code" in
     if [[ -f "$started_mark" ]]; then
       rm -f "$started_mark"
     fi
+    if [[ -f "$(gateway_telegram_pending_path)" ]]; then
+      echo "↻ Telegram webhook registration pending. Retrying."
+      gateway_telegram_lifecycle_setup || echo "⚠️  Telegram webhook still not registered; retrying on the next pass." >&2
+    fi
     echo "✅ Transport gateway healthy. No action needed."
     exit 0
     ;;
