@@ -821,3 +821,17 @@ def test_find_task_for_origin_request_ignores_a_task_folder(monkeypatch, tmp_pat
     _seed_origin(runtime, "task-11", "telegram:456:81", monkeypatch)
     assert mod.find_task_for_origin_request("telegram:456:80") is None
     assert mod.find_task_for_origin_request("telegram:456:81") == "task-11"
+
+
+def test_bridge_listens_without_resolving_the_host_name(monkeypatch, tmp_path):
+    mod = _load_bridge(monkeypatch, secret=SECRET, tmp_path=tmp_path)
+
+    def no_dns(*_args):
+        raise AssertionError("binding must not wait for DNS")
+
+    monkeypatch.setattr("socket.getfqdn", no_dns)
+    server = mod.BridgeServer(("127.0.0.1", 0), mod.WebhookHandler)
+    try:
+        assert server.server_port == server.server_address[1]
+    finally:
+        server.server_close()

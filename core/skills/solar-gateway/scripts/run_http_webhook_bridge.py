@@ -17,6 +17,7 @@ import json
 import os
 import re
 import secrets
+import socketserver
 import threading
 import urllib.parse
 import urllib.request
@@ -861,6 +862,14 @@ class WebhookHandler(BaseHTTPRequestHandler):
         return
 
 
+class BridgeServer(ThreadingHTTPServer):
+    def server_bind(self) -> None:
+        # HTTPServer resolves the host name here (getfqdn) before it listens. With a slow DNS
+        # that takes over 15 s and setup gives the bridge up for dead. Nothing uses the name.
+        socketserver.TCPServer.server_bind(self)
+        self.server_name, self.server_port = self.server_address[:2]
+
+
 def main() -> None:
     if not TELEGRAM_BOT_TOKEN:
         print(
@@ -879,7 +888,7 @@ def main() -> None:
             "[http-bridge] SOLAR_N8N_WEBHOOK_SECRET unset: /webhook/n8n is fail-closed (401).",
             flush=True,
         )
-    server = ThreadingHTTPServer((SOLAR_HTTP_HOST, SOLAR_HTTP_PORT), WebhookHandler)
+    server = BridgeServer((SOLAR_HTTP_HOST, SOLAR_HTTP_PORT), WebhookHandler)
     print(
         f"solar-webhook listening on http://{SOLAR_HTTP_HOST}:{SOLAR_HTTP_PORT}"
         f"{SOLAR_HTTP_WEBHOOK_BASE}/<channel>"
