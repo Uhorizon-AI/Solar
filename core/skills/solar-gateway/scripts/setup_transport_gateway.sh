@@ -177,9 +177,15 @@ nohup bash "$(transport_gateway_script run_http_webhook_bridge.sh)" \
   >"$RUN_DIR/http.log" 2>&1 &
 echo $! >"$RUN_DIR/http.pid"
 
-sleep 1
-actual_ws_pid="$(gateway_listener_pid_for_port "$ws_port" || true)"
-actual_http_pid="$(gateway_listener_pid_for_port "$http_port" || true)"
+# A fixed pause is not enough on a slow machine: wait for both listeners, up to 15 s.
+for _ in $(seq 1 15); do
+  sleep 1
+  actual_ws_pid="$(gateway_listener_pid_for_port "$ws_port" || true)"
+  actual_http_pid="$(gateway_listener_pid_for_port "$http_port" || true)"
+  if [[ -n "$actual_ws_pid" && -n "$actual_http_pid" ]]; then
+    break
+  fi
+done
 if [[ -z "$actual_ws_pid" || -z "$actual_http_pid" ]]; then
   echo "Failed to start or detect local bridge listeners."
   echo "WS port ${ws_port} pid: ${actual_ws_pid:-missing}"

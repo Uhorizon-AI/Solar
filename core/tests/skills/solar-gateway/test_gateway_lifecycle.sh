@@ -606,6 +606,7 @@ if grep -q 'botstored-token/' "$FAKE_BIN/telegram-calls.log" 2>/dev/null \
   pass "setup uses the stored bot token over a stale .env copy"
 else
   fail "setup uses the stored bot token over a stale .env copy"
+  echo "$TG_OUT" | sed 's/^/  /' >&2
 fi
 if [[ "$TG_CODE" -ne 0 ]]; then
   pass "telegram force-fail exits non-zero"
