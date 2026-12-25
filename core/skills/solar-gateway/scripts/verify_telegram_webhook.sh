@@ -26,7 +26,7 @@ base_path="${SOLAR_HTTP_WEBHOOK_BASE:-/webhook}"
 path="${base_path%/}/telegram"
 expected_url="${base}${path}"
 
-info_json="$(curl -fsS "https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/getWebhookInfo")"
+info_json="$(curl -fsS --connect-timeout 5 --max-time 10 "https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/getWebhookInfo")"
 actual_url="$(
   printf '%s' "$info_json" | python3 -c '
 import json, sys

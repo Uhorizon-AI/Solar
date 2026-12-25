@@ -107,6 +107,7 @@ solar client sync
   - `false` or absent: setup/ensure skip `setWebhook` (exit 0). Outbound `sendMessage` is still allowed.
   - `true`: register Solar's URL only when `getWebhookInfo` is empty or already Solar. A foreign URL is never claimed; setup continues (no rollback).
   - No `SOLAR_TELEGRAM_WEBHOOK` / `OWNER` fallback.
+- **Telegram auth** (direct route): `POST /webhook/telegram` requires the `X-Telegram-Bot-Api-Secret-Token` header. `set_telegram_webhook.sh` registers the value and the bridge derives the same one from the bot token, so there is nothing to configure. Missing or wrong → `401`. Then only chats in `TELEGRAM_ALLOWED_CHAT_IDS` (or `TELEGRAM_CHAT_ID`) reach the router; with neither set, none does. A webhook registered by hand must be registered again: set `SOLAR_GATEWAY_CLAIM_TELEGRAM=true` and run `setup_transport_gateway.sh --restart`. Run that restart too after changing the bot token or the allowed chats: the bridge reads them at start. If Telegram cannot be reached while registering, `ensure` retries on its next passes.
 - **n8n auth** (`SOLAR_N8N_WEBHOOK_SECRET`): required. `POST /webhook/n8n` uses `Authorization: Bearer`. Unset secret → fail-closed `401`. Missing header → `401`; wrong token → `403` (constant-time compare). Generate with `openssl rand -base64 32`. HTTP 202 / `GET /webhook/n8n/result` are not part of the production contract.
 - **Answers to a question Solar asked** (`continuation.prepare` with `question`): after the secret and the allowed chat pass, a message that answers an open question is recorded by the gateway itself (decision or comment) and the reply goes back in `reply_text` with `decision.kind=continuation_*`; the router is not called. Send `channel`, `conversation_id`, `message_id` and, when the person replied to a message, `reply_to_message_id`. Nothing open for the chat means the message goes to the router as before. See `core/docs/continuation-contract.md`.
 - **Drift / restart** runs a **non-destructive preflight** before stopping a healthy runtime. Preflight failure writes `env.fail` and leaves processes running. Provider tokens are validated against solar-router `PROVIDERS` (via `list_supported_providers.sh`), not a duplicated list. Invalid `SOLAR_GATEWAY_CLAIM_TELEGRAM` (not `true|false` or absent) fails preflight.
@@ -207,7 +208,7 @@ Outbound `response` (WS bridge — router v3 JSON + envelope):
 - `error`: human-readable error detail
 
 HTTP bridge channel mapping:
-- Telegram inbound → `channel=telegram`, `mode=auto` (only when Solar registered the webhook)
+- Telegram inbound → `channel=telegram`, `mode=auto` (only when Solar registered the webhook; requires its secret header and an allowed chat)
 - n8n inbound → `channel=n8n`, `mode=auto`; require `Authorization: Bearer` (`SOLAR_N8N_WEBHOOK_SECRET`). Unset secret → fail-closed `401`
 - n8n message identity: n8n sends `channel` (platform, e.g. `telegram`), `conversation_id` and `message_id`; the bridge composes `session_id` and `request_id` and never splits them. Partial parts, a malformed `channel` or a conflicting `session_id` are rejected before the replay ledger and not stored. The legacy body (`request_id`, `session_id`, optional `chat_id`) is still accepted. See `references/message-contract.md`
 - Telegram direct inbound composes `request_id = telegram:<chat>:<message_id>`

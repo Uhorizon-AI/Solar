@@ -429,6 +429,12 @@ print(result["url"])
 '
 }
 
+# Present while Solar owns the webhook but could not confirm its registration.
+# ensure retries it; without the registered secret the bridge rejects every update.
+gateway_telegram_pending_path() {
+  printf '%s/telegram_webhook_pending' "$(gateway_runtime_dir)"
+}
+
 # setup/ensure: never roll back the gateway because a foreign webhook exists.
 # Returns 1 only when claim=true and setWebhook/verify of Solar's URL fails.
 gateway_telegram_lifecycle_setup() {
@@ -438,11 +444,17 @@ gateway_telegram_lifecycle_setup() {
     echo "preflight: invalid SOLAR_GATEWAY_CLAIM_TELEGRAM=${SOLAR_GATEWAY_CLAIM_TELEGRAM:-} (expected true|false or absent)" >&2
     return 1
   fi
+  [[ "$flag" == "true" ]] || rm -f "$(gateway_telegram_pending_path)"
   expected="$(gateway_telegram_expected_url || true)"
   live=""
   if [[ -n "${TELEGRAM_BOT_TOKEN:-}" ]]; then
     if ! live="$(gateway_telegram_live_url)"; then
       echo "Telegram webhook ownership could not be verified; skipping setWebhook." >&2
+      if [[ "$flag" == "true" ]]; then
+        gateway_ensure_runtime_dir
+        : >"$(gateway_telegram_pending_path)"
+        echo "Updates may be rejected until it is registered with Solar's secret; ensure retries it." >&2
+      fi
       return 0
     fi
   fi
@@ -457,6 +469,7 @@ gateway_telegram_lifecycle_setup() {
   fi
 
   if [[ -n "$live" && -n "$expected" && "$live" != "$expected" ]]; then
+    rm -f "$(gateway_telegram_pending_path)"
     echo "Telegram webhook already points elsewhere — not claiming it."
     echo "Do not set SOLAR_GATEWAY_CLAIM_TELEGRAM=true while a foreign URL is live."
     return 0
@@ -468,6 +481,7 @@ gateway_telegram_lifecycle_setup() {
   fi
   bash "$(transport_gateway_script set_telegram_webhook.sh)" || return 1
   bash "$(transport_gateway_script verify_telegram_webhook.sh)" || return 1
+  rm -f "$(gateway_telegram_pending_path)"
   return 0
 }
 

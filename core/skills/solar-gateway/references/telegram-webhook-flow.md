@@ -48,11 +48,12 @@ Telegram → n8n Telegram Trigger → POST /webhook/n8n (Authorization: Bearer)
 
 ## Rollback path (`SOLAR_GATEWAY_CLAIM_TELEGRAM=true` and Solar owns the hook)
 
-1. Telegram sends update to HTTP webhook bridge `/webhook/telegram`.
-2. HTTP bridge maps update to Solar request contract.
-3. HTTP bridge forwards request to local WebSocket core.
-4. WebSocket core returns `reply_text`.
-5. HTTP bridge sends `reply_text` to Telegram chat with Bot API.
+1. Telegram sends update to HTTP webhook bridge `/webhook/telegram`, with the secret registered by `set_telegram_webhook.sh` in `X-Telegram-Bot-Api-Secret-Token`.
+2. HTTP bridge checks the secret (`401` if missing or wrong) and the allowed chat (`TELEGRAM_ALLOWED_CHAT_IDS`, or `TELEGRAM_CHAT_ID`). Other chats get no reply and never reach the router.
+3. HTTP bridge maps update to Solar request contract.
+4. HTTP bridge forwards request to local WebSocket core.
+5. WebSocket core returns `reply_text`.
+6. HTTP bridge sends `reply_text` to Telegram chat with Bot API.
 
 ## Tunnel modes
 

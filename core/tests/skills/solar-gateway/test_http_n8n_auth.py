@@ -599,6 +599,82 @@ def test_post_n8n_mismatch_neither_replays_nor_is_stored(monkeypatch, tmp_path):
         server.server_close()
 
 
+def _telegram_headers(mod, token: str = "test-token") -> Dict[str, str]:
+    return {"X-Telegram-Bot-Api-Secret-Token": mod.telegram_webhook_secret.derive(token)}
+
+
+def _telegram_update(chat_id: int = 456) -> Dict[str, Any]:
+    return {
+        "update_id": 9002,
+        "message": {"message_id": 78, "chat": {"id": chat_id}, "from": {"id": 1}, "text": "hello"},
+    }
+
+
+def _telegram_bridge(monkeypatch, tmp_path):
+    """Bridge with a bot token; `started` records the updates that would reach the router."""
+    mod = _load_bridge(monkeypatch, secret=SECRET, tmp_path=tmp_path)
+    monkeypatch.setattr(mod, "TELEGRAM_BOT_TOKEN", "test-token")
+    started = []
+    monkeypatch.setattr(
+        mod.WebhookHandler, "process_telegram_async", staticmethod(lambda *args: started.append(args))
+    )
+    return mod, started
+
+
+@pytest.mark.parametrize(
+    "headers",
+    [
+        {},
+        {"X-Telegram-Bot-Api-Secret-Token": ""},
+        {"X-Telegram-Bot-Api-Secret-Token": "wrong"},
+        {"X-Telegram-Bot-Api-Secret-Token": "contrase\xf1a"},
+        {"X-Telegram-Bot-Api-Secret-Token": "test-token"},
+        {"Authorization": f"Bearer {SECRET}"},
+    ],
+)
+def test_telegram_webhook_rejects_unproven_caller(monkeypatch, tmp_path, headers):
+    mod, started = _telegram_bridge(monkeypatch, tmp_path)
+    server, base = _start_server(mod)
+    try:
+        code, payload = _http_json("POST", f"{base}/webhook/telegram", _telegram_update(), headers=headers)
+        assert code == 401
+        assert payload["error"] == "missing or invalid Telegram webhook secret"
+        assert not started
+        # The rejected update did not take the dedup slot of the real one.
+        code, payload = _http_json(
+            "POST", f"{base}/webhook/telegram", _telegram_update(), headers=_telegram_headers(mod)
+        )
+        assert code == 200 and payload["accepted"] is True
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+@pytest.mark.parametrize("allowed", ["456", ""])
+def test_telegram_webhook_ignores_chat_not_allowed(monkeypatch, tmp_path, allowed):
+    mod, started = _telegram_bridge(monkeypatch, tmp_path)
+    monkeypatch.setenv("TELEGRAM_CHAT_ID", allowed)
+    server, base = _start_server(mod)
+    try:
+        code, payload = _http_json(
+            "POST", f"{base}/webhook/telegram", _telegram_update(999), headers=_telegram_headers(mod)
+        )
+        assert code == 200
+        assert payload["error"] == "chat_not_allowed"
+        assert "accepted" not in payload
+        assert not started
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_telegram_secret_is_valid_for_the_bot_api_and_hides_the_token(monkeypatch, tmp_path):
+    mod = _load_bridge(monkeypatch, secret=SECRET, tmp_path=tmp_path)
+    value = mod.telegram_webhook_secret.derive("123:bot-token")
+    assert len(value) == 64 and all(c in "0123456789abcdef" for c in value)
+    assert value != mod.telegram_webhook_secret.derive("123:other-token")
+
+
 def test_telegram_webhook_uses_stable_request_id(monkeypatch, tmp_path):
     mod = _load_bridge(monkeypatch, secret=SECRET, tmp_path=tmp_path)
     monkeypatch.setattr(mod, "TELEGRAM_BOT_TOKEN", "test-token")
@@ -622,7 +698,7 @@ def test_telegram_webhook_uses_stable_request_id(monkeypatch, tmp_path):
         },
     }
     try:
-        code, payload = _http_json("POST", f"{base}/webhook/telegram", update)
+        code, payload = _http_json("POST", f"{base}/webhook/telegram", update, headers=_telegram_headers(mod))
         assert code == 200
         assert payload.get("request_id") == "telegram:456:77"
         assert done.wait(timeout=5)
@@ -745,3 +821,17 @@ def test_find_task_for_origin_request_ignores_a_task_folder(monkeypatch, tmp_pat
     _seed_origin(runtime, "task-11", "telegram:456:81", monkeypatch)
     assert mod.find_task_for_origin_request("telegram:456:80") is None
     assert mod.find_task_for_origin_request("telegram:456:81") == "task-11"
+
+
+def test_bridge_listens_without_resolving_the_host_name(monkeypatch, tmp_path):
+    mod = _load_bridge(monkeypatch, secret=SECRET, tmp_path=tmp_path)
+
+    def no_dns(*_args):
+        raise AssertionError("binding must not wait for DNS")
+
+    monkeypatch.setattr("socket.getfqdn", no_dns)
+    server = mod.BridgeServer(("127.0.0.1", 0), mod.WebhookHandler)
+    try:
+        assert server.server_port == server.server_address[1]
+    finally:
+        server.server_close()
