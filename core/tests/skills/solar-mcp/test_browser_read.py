@@ -800,6 +800,8 @@ def test_a_symlinked_script_that_leaves_the_workspace_is_refused(solar_env, monk
 
 CHROME = next((p for p in ("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
                            shutil.which("google-chrome") or "") if p and Path(p).is_file()), None)
+# A disposable Chrome must never reach the macOS keychain or the Linux secret store.
+CHROME_FLAGS = ["--headless", "--no-first-run", "--use-mock-keychain", "--password-store=basic"]
 
 
 @pytest.fixture
@@ -821,7 +823,7 @@ def run_expression(expression, dom, tmp_path, origin):
     (tmp_path / "p.html").write_text(
         f"<body>{dom}<script>document.title=JSON.stringify({expression})"
         f";document.body.setAttribute('data-r',document.title)</script></body>")
-    out = subprocess.run([CHROME, "--headless", "--no-first-run", f"--user-data-dir={tmp_path/'u'}",
+    out = subprocess.run([CHROME, *CHROME_FLAGS, f"--user-data-dir={tmp_path/'u'}",
                           "--dump-dom", f"{origin}/p.html"], capture_output=True, text=True, timeout=30).stdout
     raw = out.split("data-r=\"", 1)[1].split("\">", 1)[0].replace("&quot;", '"')
     return json.loads(raw)
@@ -1241,7 +1243,7 @@ def test_quiesce_keeps_a_paused_foreign_request_from_leaving_when_the_socket_dro
     probe.bind(("127.0.0.1", 0))
     port = probe.getsockname()[1]
     probe.close()
-    chrome = subprocess.Popen([CHROME, "--headless", "--no-first-run", f"--user-data-dir={tmp_path/'u'}",
+    chrome = subprocess.Popen([CHROME, *CHROME_FLAGS, f"--user-data-dir={tmp_path/'u'}",
                                f"--remote-debugging-port={port}", "about:blank"],
                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     try:
