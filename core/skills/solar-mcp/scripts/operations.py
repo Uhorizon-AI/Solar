@@ -1187,6 +1187,8 @@ def _do_browser_probe(_arguments: dict) -> dict:
         try:
             result = subprocess.run(
                 [browser, "--headless", "--no-first-run", "--disable-background-networking",
+                 # The profile is disposable: never reach the macOS keychain or the Linux secret store.
+                 "--use-mock-keychain", "--password-store=basic",
                  f"--user-data-dir={profile}", "--dump-dom", fixture],
                 capture_output=True, text=True, timeout=20,
             )
