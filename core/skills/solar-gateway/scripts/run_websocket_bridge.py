@@ -13,6 +13,7 @@ import signal
 import subprocess
 import sys
 import traceback
+import weakref
 from typing import Any, Dict
 
 try:
@@ -166,6 +167,21 @@ def call_router(payload: Dict[str, Any]) -> Dict[str, Any]:
     return _parse_router_stdout(proc.stdout or "", proc.stderr or "", payload)
 
 
+# One turn at a time per conversation: the router reads the chat's summary when it starts and saves it
+# when it ends, so two turns at once would lose one. An entry lives while a request holds or awaits it.
+_turns: "weakref.WeakValueDictionary[str, asyncio.Lock]" = weakref.WeakValueDictionary()
+
+
+async def route(payload: Dict[str, Any]) -> Dict[str, Any]:
+    """Run the router in a thread: it takes minutes, and a blocked event loop accepts no other message."""
+    session = str(payload.get("session_id"))
+    turn = _turns.get(session)
+    if turn is None:
+        turn = _turns[session] = asyncio.Lock()
+    async with turn:
+        return await asyncio.to_thread(call_router, payload)
+
+
 async def handle_connection(websocket) -> None:
     if websocket.path != PATH:
         await websocket.send(
@@ -190,7 +206,7 @@ async def handle_connection(websocket) -> None:
             if not validate_request(payload):
                 raise ValueError("Invalid request payload: missing required fields or type != request")
 
-            router_response = call_router(payload)
+            router_response = await route(payload)
 
             # Envelope: minimal transport metadata + full router v3 response
             response = {

@@ -337,6 +337,9 @@ async def request_solar(payload: Dict[str, Any]) -> Dict[str, Any]:
 # Telegram helpers
 # ---------------------------------------------------------------------------
 
+TELEGRAM_FAILURE_REPLY = "Something went wrong and I could not answer your message. Please try again."
+
+
 def send_telegram(chat_id: str, text: str) -> None:
     if not TELEGRAM_BOT_TOKEN:
         return
@@ -617,6 +620,11 @@ class WebhookHandler(BaseHTTPRequestHandler):
             success = True
         except Exception as exc:
             print(f"[http-bridge] telegram async processing failed ({dedup_key}): {exc}")
+            # Telegram already got its 200 and will not send the update again: say it in the chat.
+            try:
+                send_telegram(chat_id, TELEGRAM_FAILURE_REPLY)
+            except Exception as notice_exc:
+                print(f"[http-bridge] telegram failure notice not sent ({dedup_key}): {notice_exc}")
         finally:
             finish_telegram_update(dedup_key, success)
 
