@@ -79,8 +79,7 @@ popd >/dev/null
 assert_ok "upgrade prunes .cursor" test ! -d "$INSTALL/.cursor"
 assert_ok "upgrade keeps sun/ in the install" grep -qx memory "$INSTALL/sun/MEMORY.md"
 assert_ok "upgrade keeps .env in the install" grep -qx 'KEY=install' "$INSTALL/.env"
-assert_ok "upgrade moves the orphan .solar/.env away" test ! -f "$WS/.solar/.env"
-assert_ok "upgrade backs up the orphan .solar/.env" grep -qx 'KEY=orphan' "$WS"/.solar/.env.bak.*
+assert_ok "upgrade keeps an orphan .solar/.env" grep -qx 'KEY=orphan' "$WS/.solar/.env"
 assert_fail "sun/ and .env alone do not ask for an upgrade" solar_client_upgrade_needed "$INSTALL" "$WS"
 assert_ok "upgrade keeps core/" test -f "$INSTALL/core/skills/solar-client/scripts/solar"
 

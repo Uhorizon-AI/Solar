@@ -29,6 +29,11 @@ check() {
   mkdir -p "$ws"
   run() { (cd "$ws" && SOLAR_SECRETS_FILE="$store" bash "$script" 2>&1); }
 
+  printf '%s=REPLACE_ME\n' "$key" >"$ws/.env"
+  run >/dev/null
+  assert_ok "$name: drops the old placeholder" refute grep -q "^$key=" "$ws/.env"
+  assert_ok "$name: does not store the placeholder" refute grep -q REPLACE_ME "$store"
+
   printf 'OTHER=1\n%s=value-one\n' "$key" >"$ws/.env"
   out="$(run)"
   assert_ok "$name: moves the secret to an empty store" grep -qx "$key=value-one" "$store"

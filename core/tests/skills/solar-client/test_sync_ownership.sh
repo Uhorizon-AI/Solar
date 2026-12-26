@@ -83,6 +83,11 @@ assert_ok "refreshes a copy made before the record existed" \
   cmp -s "$WS/planets/demo/skills/tool/SKILL.md" "$WS/.cursor/skills/demo:tool/SKILL.md"
 assert_ok "first sync says it left personal entries" grep -q "left unchanged" <<<"$first"
 
+# `solar client update` filters the sync output: the notice has to get through.
+shown="$(bash -c 'source "$1"; solar_client_update_view "$2"' _ \
+  "$(dirname "$SYNC_SCRIPT")/client_lib.sh" "$TMP/view.log" <<<"$first")"
+assert_ok "update shows the notice too" grep -q "left unchanged" <<<"$shown"
+
 second="$(run_sync "$WS" "${IDES[@]}")"
 check_user_files "$WS" "second sync"
 assert_ok "does not repeat the notice on every sync" bash -c '! grep -q "left unchanged" <<<"$1"' _ "$second"

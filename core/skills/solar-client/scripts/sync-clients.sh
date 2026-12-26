@@ -125,6 +125,12 @@ log_warn() {
   echo -e "${YELLOW}⚠${NC} $1"
 }
 
+# Something of the user's was left alone. The short view of `solar client update`
+# hides log_warn lines and shows this prefix as a warning.
+log_kept() {
+  echo "  ! $1"
+}
+
 log_conflict() {
   echo -e "${RED}⚠ CONFLICT:${NC} $1"
 }
@@ -161,7 +167,7 @@ target_is_symlinked() {
   local path
   for path in "$(dirname "$1")" "$1"; do
     if [ -L "$path" ]; then
-      log_warn "$path is a symlink; leaving it untouched"
+      log_kept "$path is a symlink; leaving it untouched"
       return 0
     fi
   done
@@ -228,7 +234,7 @@ prepare_target() {
   fi
   # Once, when the record is created: an older version may have left some of them.
   if [ "$kept" -gt 0 ] && [ ! -f "$managed" ]; then
-    log_warn "$target_dir: $kept entries not published by Solar; left unchanged."
+    log_kept "$target_dir: $kept entries not published by Solar; left unchanged."
   fi
 
   record="$(mktemp "$target_dir/.solar-managed.XXXXXX")"
@@ -238,7 +244,7 @@ prepare_target() {
       [ "$kind" = "toml" ] && name="${index_name%.md}.toml"
       if [ -e "$target_dir/$name" ] || [ -L "$target_dir/$name" ]; then
         if ! is_solar_entry "$target_dir" "$name" "$index_name" "$index_file" "$kind"; then
-          log_warn "$target_dir already has '$name', not published by Solar; left unchanged."
+          log_kept "$target_dir already has '$name', not published by Solar; left unchanged."
           continue
         fi
       fi
@@ -670,7 +676,7 @@ EOF
 sync_gemini() {
   log_section "🔄 Gemini (.gemini)"
   if [ -L "$GEMINI_DIR" ]; then
-    log_warn "$GEMINI_DIR is a symlink; leaving it untouched"
+    log_kept "$GEMINI_DIR is a symlink; leaving it untouched"
     return 0
   fi
   ensure_dir "$GEMINI_DIR"
@@ -798,7 +804,7 @@ with open(vscode_settings, 'w', encoding='utf-8') as f:
     f.write('\n')
 " "$ROOT_DIR" "$vscode_settings" "$PLANETS_DIR" || rc=$?
   if [ "$rc" -eq 3 ]; then
-    log_warn "$vscode_settings is not plain JSON (comments or trailing commas?); left unchanged, Solar's workspace settings were not added"
+    log_kept "$vscode_settings is not plain JSON (comments or trailing commas?); left unchanged, Solar's workspace settings were not added"
     echo
     return 0
   elif [ "$rc" -ne 0 ]; then
