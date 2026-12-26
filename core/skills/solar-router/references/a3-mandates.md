@@ -79,7 +79,7 @@ Exit codes: `0` ok · `1` mandate not found · `2` refused (fail-closed).
 ## Evidence
 
 - `shadow.jsonl` — intended actions while in shadow (`applied: false`).
-- `events.jsonl` — `usage_reserved`, `execution_result`, `activated`, `activation_failed`, `revoked`,
+- `events.jsonl` — `usage_reserved`, `execution_result`, `activated`, `revoked`,
   `stop_requested`.
 
 Runtime paths are overridable via `SOLAR_DELEGATIONS_DIR` and

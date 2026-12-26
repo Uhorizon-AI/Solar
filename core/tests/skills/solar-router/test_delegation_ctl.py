@@ -494,7 +494,52 @@ class TestRuntimeLimits(DelegationCtlTestCase):
         with mock.patch.object(Path, "write_text", side_effect=PermissionError(13, "denied")):
             err, events = self.activate_with()
         self.assertIn("cannot be written", err)
-        self.assertEqual(events, ["activated", "activation_failed"])
+        self.assertEqual(events, [])
+
+    def test_an_activation_whose_event_fails_after_the_file_is_undone(self):
+        from unittest import mock
+        import solar_state
+        with mock.patch.object(solar_state, "_register_stream", side_effect=solar_state.StateBusy("locked")):
+            err, events = self.activate_with()
+        self.assertIn("not activated", err)
+        self.assertEqual(events, [])
+
+    def test_a_revocation_during_the_activation_is_not_lost(self):
+        """Before the activation takes the state, and while it holds it."""
+        import mandates
+        import solar_state
+        from unittest import mock
+        name = SimpleNamespace(name="fixture-shadow")
+        real = mandates.validate_mandate
+
+        def then_revoke(*args, **kwargs):
+            errors = real(*args, **kwargs)
+            mandates.cmd_revoke(name)
+            return errors
+
+        self.assertEqual(self.cli("shadow-log", "fixture-shadow", "--action", "dry-run").returncode, 0)
+        path = self.del_dir / "fixture-shadow.yaml"
+        before = path.read_text(encoding="utf-8")
+        with mock.patch.object(mandates, "validate_mandate", side_effect=then_revoke):
+            self.assertEqual(mandates.cmd_activate(SimpleNamespace(name="fixture-shadow", i_approve=True)), 2)
+        self.assertIn("mode: revoked", path.read_text(encoding="utf-8"))
+
+        path.write_text(before, encoding="utf-8")
+        write, started = mandates.write_mandate, []
+
+        def revoke_meanwhile(target, text):
+            if not started:
+                started.append(subprocess.Popen(
+                    [sys.executable, str(CTL), "revoke", "fixture-shadow"], env={**os.environ, **self._env},
+                    stdout=subprocess.DEVNULL))
+                with self.assertRaises(subprocess.TimeoutExpired):
+                    started[0].wait(timeout=1.5)               # it waits for the activation to end
+            write(target, text)
+
+        with mock.patch.object(mandates, "write_mandate", side_effect=revoke_meanwhile):
+            mandates.cmd_activate(SimpleNamespace(name="fixture-shadow", i_approve=True))
+        self.assertEqual(started[0].wait(timeout=30), 0)
+        self.assertIn("mode: revoked", path.read_text(encoding="utf-8"))
 
     def test_an_empty_action_is_not_a_query(self):
         proc = self.cli("check", "fixture-active", "--action", "")

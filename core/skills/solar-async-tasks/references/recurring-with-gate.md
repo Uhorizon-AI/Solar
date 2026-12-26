@@ -13,7 +13,7 @@ Two different questions, two different mechanisms — do not merge them and do n
 
 Same split as A2 (authority) versus a domain gate (artefact fitness): a passing gate never grants authority.
 
-So a **delegated** routine does not keep its own authority state: it calls `delegation_ctl.py check` in the body and fails closed on non-zero exit. Keep the `gate:` file only when a human must review each artefact before the next run. A routine can legitimately need both — the mandate authorizes the class of work, the gate paces it.
+So a **delegated** routine does not keep its own authority state: it calls `delegation_ctl.py check <name> --action <action>` in the body (without `--action` it is only a query) and fails closed on non-zero exit. Keep the `gate:` file only when a human must review each artefact before the next run. A routine can legitimately need both — the mandate authorizes the class of work, the gate paces it.
 
 ## When to use this pattern
 

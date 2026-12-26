@@ -534,15 +534,26 @@ def cmd_record_usage(args: argparse.Namespace) -> int:
     return 0
 
 
+def write_mandate(path: Path, text: str) -> None:
+    path.write_text(text if text.endswith("\n") else text + "\n", encoding="utf-8")
+
+
 def cmd_revoke(args: argparse.Namespace) -> int:
     path = find_mandate(args.name)
-    text = read_text(path)
-    text = set_field(text, "mode", "revoked")
-    text = set_field(text, "revoked_at", utc_now())
-    path.write_text(text if text.endswith("\n") else text + "\n", encoding="utf-8")
+
+    def write_revoked() -> None:
+        text = set_field(read_text(path), "mode", "revoked")
+        write_mandate(path, set_field(text, "revoked_at", utc_now()))
+
+    def decide(_events: list[dict[str, Any]]):
+        write_revoked()                        # inside the transaction: `activate` cannot write over it
+        return {"ts": utc_now(), "event": "revoked", "name": args.name}
+
     try:
-        _append(path.stem, "events", {"ts": utc_now(), "event": "revoked", "name": args.name})
+        with solar_state.session() as store:
+            store.delegation_decide_append(path.stem, "events", decide)
     except STATE_ERRORS as exc:
+        write_revoked()                        # revoking never depends on the state
         print(f"warning: the mandate is revoked, but the event was not recorded: {exc}", file=sys.stderr)
     print(f"revoked {path}")
     return 0
@@ -614,25 +625,31 @@ def cmd_activate(args: argparse.Namespace) -> int:
     if errors:
         print(json.dumps({"ok": False, "errors": errors}, ensure_ascii=False), file=sys.stderr)
         return 2
-    text = read_text(path)
-    text = set_field(text, "mode", "active")
-    text = set_field(text, "activated_at", utc_now())
 
     def decide(events: list[dict[str, Any]]):
-        # Again inside the transaction: a stop may have arrived since the validation.
-        return stop_order_errors(events) or {"ts": utc_now(), "event": "activated", "name": args.name}
+        # Again inside the transaction, where the file is written too: a stop or a revocation may
+        # have arrived since the validation, and the next one waits for this to end.
+        text = read_text(path)
+        if get_field(text, "mode") not in {"shadow", "paused"} or get_field(text, "revoked_at"):
+            return [f"the mandate changed while activating (mode={get_field(text, 'mode')})"]
+        refused = stop_order_errors(events)
+        if refused:
+            return refused
+        text = set_field(set_field(text, "mode", "active"), "activated_at", utc_now())
+        try:
+            write_mandate(path, text)
+        except OSError as exc:
+            return [f"the mandate file cannot be written, not activated: {exc}"]
+        return {"ts": utc_now(), "event": "activated", "name": args.name}
 
-    try:                                       # recorded first: no mandate is active without its event
+    before = read_text(path)
+    try:
         with solar_state.session() as store:
             outcome = store.delegation_decide_append(path.stem, "events", decide)
     except STATE_ERRORS as exc:
+        if get_field(read_text(path), "mode") == "active":
+            write_mandate(path, before)        # no mandate is active without its event
         outcome = [f"runtime state unavailable, not activated: {exc}"]
-    if not isinstance(outcome, list):
-        try:
-            path.write_text(text if text.endswith("\n") else text + "\n", encoding="utf-8")
-        except OSError as exc:
-            outcome = [f"the mandate file cannot be written, not activated: {exc}"]
-            _append(path.stem, "events", {"ts": utc_now(), "event": "activation_failed", "name": args.name})
     if isinstance(outcome, list):
         print(json.dumps({"ok": False, "errors": outcome}, ensure_ascii=False), file=sys.stderr)
         return 2
