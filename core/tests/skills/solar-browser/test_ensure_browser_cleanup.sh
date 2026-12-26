@@ -13,21 +13,31 @@ echo '{}' >"$TMP/ws/.solar/settings.json"
 cd "$TMP/ws"
 export PS_TABLE="$TMP/ps" KILLED="$TMP/killed"
 ps() {   # the columns the script asked for, out of: pid ppid etime command
-  LC_ALL=C awk -v want="$*" '{
+  [[ -z "${PS_DENIED:-}" ]] || return 1
+  local only="" table="$PS_TABLE"
+  [[ "$*" != *" -p "* ]] || { only="${!#}"; table="${PS_LATER:-$PS_TABLE}"; }
+  LC_ALL=C awk -v want="$*" -v only="$only" 'only == "" || $1 == only {
     pid = $1; ppid = $2; etime = $3; $1 = $2 = $3 = ""; sub(/^ +/, "")
     out = ""
     if (want ~ /[ ,]pid=/) out = out pid " "
     if (want ~ /ppid=/)  out = out ppid " "
     if (want ~ /etime=/) out = out etime " "
     print out $0
-  }' "$PS_TABLE"
+  }' "$table"
 }
 kill() {
   [[ "${!#}" != "${KILL_DENIED:-}" ]] || return 1
   echo "${!#}" >>"$KILLED"
 }
+cat() {   # /proc/<pid>/cgroup of a process started with systemd-run
+  case "$*" in
+    "/proc/${TRANSIENT:-none}/cgroup") echo "0::/user.slice/user@1000.service/app.slice/run-u7.service" ;;
+    /proc/*) return 1 ;;
+    *) command cat "$@" ;;
+  esac
+}
 curl() { return 1; }
-export -f ps kill curl
+export -f ps kill cat curl
 
 PASS=0 FAIL=0
 check() {   # name, threshold, expected pids (space separated), process table on stdin
@@ -113,6 +123,79 @@ check "a helper that cannot be ended does not use up the excess" 1 "302" <<'T'
 302 1 01:00:00 chrome-devtools-mcp
 T
 unset KILL_DENIED
+
+check "other ways to start the helper are recognised" 0 "301 302 303 304" <<'T'
+1 0 09-00:00:00 /sbin/launchd
+301 1 02:00:00 sh -c npx -y chrome-devtools-mcp@latest
+302 1 02:00:00 node --max-old-space-size=512 /cache/node_modules/chrome-devtools-mcp/build/src/index.js
+303 1 02:00:00 node /opt/node/bin/npx -y chrome-devtools-mcp@latest
+304 1 02:00:00 node /opt/node/lib/node_modules/npm/bin/npm-cli.js exec chrome-devtools-mcp@latest
+T
+
+check "a client started from a folder with the name of the package is not a helper" 0 "" <<'T'
+1 0 09-00:00:00 /sbin/launchd
+400 1 02:00:00 node /work/chrome-devtools-mcp/agent.js
+401 1 02:00:00 sh -c node /opt/client/cli.js --mcp chrome-devtools-mcp@latest
+T
+
+export TRANSIENT=301
+check "a helper started with systemd-run is kept, its client may be connected" 0 "302" <<'T'
+1 0 09-00:00:00 /sbin/init
+50 1 09-00:00:00 /usr/lib/systemd/systemd --user
+301 50 02:00:00 npm exec chrome-devtools-mcp@latest
+302 50 01:00:00 npm exec chrome-devtools-mcp@latest
+T
+unset TRANSIENT
+
+export PS_LATER="$TMP/later"
+printf '301 1 00:01 /usr/bin/other\n302 1 01:00:00 chrome-devtools-mcp\n' >"$PS_LATER"
+check "a pid that belongs to something else by then is not signalled" 0 "302" <<'T'
+1 0 09-00:00:00 /sbin/launchd
+301 1 02:00:00 chrome-devtools-mcp
+302 1 01:00:00 chrome-devtools-mcp
+T
+unset PS_LATER
+
+export PS_DENIED=1
+check "without a process list nothing is ended" 0 "" <<'T'
+301 1 02:00:00 chrome-devtools-mcp
+T
+grep -q "ps failed" "$TMP/out" && PASS=$((PASS + 1)) || { FAIL=$((FAIL + 1)); echo "FAIL it does not say why"; }
+unset PS_DENIED
+
+stop() {   # name, expected exit code, process table on stdin
+  cat >"$PS_TABLE"
+  : >"$KILLED"
+  env -u SOLAR_ROOT SOLAR_WORKSPACE="$TMP/ws" SOLAR_BROWSER_SKIP_DOTENV=1 \
+    bash "$SCRIPT" --stop >"$TMP/out" 2>&1
+  local code=$?
+  if [[ "$code" == "$2" ]]; then
+    PASS=$((PASS + 1)); echo "ok   $1"
+  else
+    FAIL=$((FAIL + 1)); echo "FAIL $1: exit $code"; sed 's/^/     /' "$TMP/out"
+  fi
+}
+
+stop "the browser stops with one session, whatever its number of processes" 0 <<'T'
+1 0 09-00:00:00 /sbin/launchd
+100 1 05-00:00:00 claude
+101 100 05-00:00:00 npm exec chrome-devtools-mcp@latest
+102 101 05-00:00:00 chrome-devtools-mcp
+103 102 05-00:00:00 node /cache/node_modules/chrome-devtools-mcp/watchdog.js
+T
+
+stop "the browser is kept while a second session exists" 1 <<'T'
+1 0 09-00:00:00 /sbin/launchd
+100 1 05-00:00:00 claude
+101 100 05-00:00:00 npm exec chrome-devtools-mcp@latest
+102 101 05-00:00:00 chrome-devtools-mcp
+200 1 03:00:00 codex
+201 200 03:00:00 unknown-launcher chrome-devtools-mcp@latest
+T
+
+export PS_DENIED=1
+stop "the browser is kept when nobody can tell who uses it" 1 <<<""
+unset PS_DENIED
 
 utf8="$(locale -a 2>/dev/null | grep -iE '^(en_US|C)\.utf-?8$' | head -1)"
 export LC_ALL="${utf8:-C}"
