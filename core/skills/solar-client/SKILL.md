@@ -30,6 +30,8 @@ Workspace content health (`sun/`, `planets/`) is **`solar-workspace`** — use `
 | Gemini | `.gemini/skills`, `.gemini/commands` | symlink; commands become toml |
 | Antigravity | `.agents/skills` | copy, skills only |
 
+Sync removes and replaces only what it published. Each destination folder keeps the names in `.solar-managed`; personal skills, agents and commands stay, also when one uses a catalog name (sync warns and does not publish that one). On the first sync after a version without the record, links into Solar sources, generated Gemini commands and catalog names count as published. A destination that is a symlink, or sits in a symlinked client folder, is reported and not touched. A `.vscode/settings.json` that is not plain JSON (comments, trailing commas) is reported and left as it is.
+
 Antigravity and Codex do not receive commands, workflows or rules. Solar records the names it copies in `.agents/skills/.solar-managed` and removes only those when they leave the index. `--codex-only` publishes those same copies. Sync does not write `.codex/skills`. Symlinks already there that point at `core/skills` of `SOLAR_ROOT` (including the portable bundle) or at `planets/*/skills` in this workspace are removed; other files and links stay. An empty `.codex/skills` is removed. `.codex/` stays when it still holds something else. A `CODEX_HOME` that points at another directory is not written and not deleted.
 
 ## Codex native agents (opt-in)
@@ -164,6 +166,7 @@ solar client update [options]
 # Output is a short summary; the full output is in <runtime>/update-logs/ (--verbose prints it).
 # After a verified update, sync and doctor run in the workspace (--no-sync skips them).
 solar client upgrade [--check|--restructure]
+# upgrade clears IDE folders from a separate install; it never removes sun/ or .env there
 solar client sync profile show
 solar client sync profile set discovery --codex-only --dry-run
 solar client sync profile set discovery --codex-only [--essential planet:skill]

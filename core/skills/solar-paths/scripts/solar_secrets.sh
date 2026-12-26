@@ -30,6 +30,12 @@ solar_secrets_ensure() {
   python3 "$(_solar_secrets_scripts_dir)/solar_secrets.py" ensure
 }
 
+# Move the known secrets from the workspace `.env` files into the store. A line is
+# removed only after the store holds its value; prints names, never values.
+solar_secrets_migrate() {
+  python3 "$(_solar_secrets_scripts_dir)/solar_secrets.py" migrate "$1"
+}
+
 # The only names this store may put in the environment. Mirrors
 # solar_secrets.KNOWN_SECRETS; anything else in the file is ignored.
 SOLAR_KNOWN_SECRETS="TELEGRAM_BOT_TOKEN SOLAR_N8N_WEBHOOK_SECRET"

@@ -7,6 +7,9 @@ The format is based on Keep a Changelog.
 ## [Unreleased]
 
 ### Fixed
+- client (#232): `solar client upgrade` no longer deletes `sun/` or `.env` from the install folder, nor an orphan `.solar/.env`, which it reports
+- client (#232): `solar client sync` removes and replaces only what it published in `.claude`, `.cursor` and `.gemini` (names recorded in `.solar-managed`), so personal skills, agents and commands stay. A symlinked destination is reported and not touched. A `.vscode/settings.json` with comments or trailing commas is reported and left unchanged
+- gateway, telegram (#232): onboarding moves the bot token and the n8n secret to the process store before removing them from `.env`; a value it cannot store stays there with a warning
 - gateway (#236): the WebSocket bridge keeps accepting messages while a long request runs. Before, the next one timed out after 10 s and was dropped. Messages of one chat still run in order. An n8n request spends its 90 s budget waiting for its turn too, and never starts after it. If a message cannot be processed or answered, the chat gets a notice, also through n8n
 
 ## [0.67.2] - 2026-12-25

@@ -9,7 +9,22 @@ if [[ ! -f "$ROOT_ENV_FILE" ]]; then
   echo "Created $ROOT_ENV_FILE"
 fi
 
-WORK_ENV_FILE="$(mktemp)"
+# The token or secret leaves .env only through `migrate`, which stores it first
+# and leaves in place anything it could not store.
+SECRETS_LOADER="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../solar-paths/scripts" && pwd)/solar_secrets.sh"
+# shellcheck source=../../solar-paths/scripts/solar_secrets.sh
+source "$SECRETS_LOADER"
+solar_secrets_ensure >/dev/null
+if ! solar_secrets_migrate "$PWD"; then
+  echo "WARN: a secret is still in .env because it could not be moved to the process store (see above)." >&2
+fi
+secret_note="# SOLAR_N8N_WEBHOOK_SECRET is deliberately absent: installation secret, process store."
+if grep -Eq '^[[:space:]]*(export[[:space:]]+)?SOLAR_N8N_WEBHOOK_SECRET[[:space:]]*=' "$ROOT_ENV_FILE"; then
+  secret_note=""
+fi
+
+# Next to .env, so the last `mv` is a rename and never a half-written copy.
+WORK_ENV_FILE="$(mktemp "$ROOT_ENV_FILE.XXXXXX")"
 cp "$ROOT_ENV_FILE" "$WORK_ENV_FILE"
 cleanup() {
   rm -f "$WORK_ENV_FILE" "${tmp:-}"
@@ -74,7 +89,6 @@ awk '
   $0 ~ /^SOLAR_TELEGRAM_WEBHOOK_OWNER=/ { next }
   $0 ~ /^SOLAR_TELEGRAM_WEBHOOK=/ { next }
   $0 ~ /^SOLAR_GATEWAY_CLAIM_TELEGRAM=/ { next }
-  $0 ~ /^SOLAR_N8N_WEBHOOK_SECRET=/ { next }
   $0 ~ /^# SOLAR_N8N_WEBHOOK_SECRET is deliberately absent/ { next }
   # Legacy cleanup: remove deprecated transport flag if present.
   $0 ~ /^SOLAR_ENABLE_DIRECT_TELEGRAM_REPLY=/ { next }
@@ -131,7 +145,7 @@ if [[ -n "$insert_line" ]]; then
   echo "SOLAR_CLOUDFLARED_HOSTNAME=${tunnel_hostname}" >>"$tmp"
   echo "SOLAR_CLOUDFLARED_CONFIG=${tunnel_config}" >>"$tmp"
   [[ -n "$telegram_claim" ]] && echo "SOLAR_GATEWAY_CLAIM_TELEGRAM=${telegram_claim}" >>"$tmp"
-  echo "# SOLAR_N8N_WEBHOOK_SECRET is deliberately absent: installation secret, process store." >>"$tmp"
+  if [[ -n "$secret_note" ]]; then echo "$secret_note" >>"$tmp"; fi
   printf '\n' >>"$tmp"
   sed -n "${insert_line},\$p" "$WORK_ENV_FILE" >>"$tmp"
 else
@@ -151,7 +165,7 @@ else
   echo "SOLAR_CLOUDFLARED_HOSTNAME=${tunnel_hostname}" >>"$tmp"
   echo "SOLAR_CLOUDFLARED_CONFIG=${tunnel_config}" >>"$tmp"
   [[ -n "$telegram_claim" ]] && echo "SOLAR_GATEWAY_CLAIM_TELEGRAM=${telegram_claim}" >>"$tmp"
-  echo "# SOLAR_N8N_WEBHOOK_SECRET is deliberately absent: installation secret, process store." >>"$tmp"
+  if [[ -n "$secret_note" ]]; then echo "$secret_note" >>"$tmp"; fi
 fi
 mv "$tmp" "$WORK_ENV_FILE"
 
@@ -183,9 +197,5 @@ else
   echo "OK: wrote compact solar-gateway block in .env."
 fi
 
-SECRETS_LOADER="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../solar-paths/scripts" && pwd)/solar_secrets.sh"
-# shellcheck source=../../solar-paths/scripts/solar_secrets.sh
-source "$SECRETS_LOADER"
-solar_secrets_ensure >/dev/null
 echo "SOLAR_N8N_WEBHOOK_SECRET goes in the process store (0600, never in .env):"
 echo "  $(solar_secrets_file)"
