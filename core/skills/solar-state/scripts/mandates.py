@@ -626,30 +626,27 @@ def cmd_activate(args: argparse.Namespace) -> int:
         print(json.dumps({"ok": False, "errors": errors}, ensure_ascii=False), file=sys.stderr)
         return 2
 
+    active = ""
+
     def decide(events: list[dict[str, Any]]):
         # Again inside the transaction, where the file is written too: a stop or a revocation may
         # have arrived since the validation, and the next one waits for this to end.
+        nonlocal active
         text = read_text(path)
         if get_field(text, "mode") not in {"shadow", "paused"} or get_field(text, "revoked_at"):
             return [f"the mandate changed while activating (mode={get_field(text, 'mode')})"]
         refused = stop_order_errors(events)
         if refused:
             return refused
-        text = set_field(set_field(text, "mode", "active"), "activated_at", utc_now())
-        try:
-            write_mandate(path, text)
-        except OSError as exc:
-            return [f"the mandate file cannot be written, not activated: {exc}"]
+        active = set_field(set_field(text, "mode", "active"), "activated_at", utc_now())
         return {"ts": utc_now(), "event": "activated", "name": args.name}
 
-    before = read_text(path)
     try:
-        with solar_state.session() as store:
-            outcome = store.delegation_decide_append(path.stem, "events", decide)
+        with solar_state.session() as store:   # the file goes last: if either fails, neither stays
+            outcome = store.delegation_decide_append(
+                path.stem, "events", decide, apply=lambda: write_mandate(path, active))
     except STATE_ERRORS as exc:
-        if get_field(read_text(path), "mode") == "active":
-            write_mandate(path, before)        # no mandate is active without its event
-        outcome = [f"runtime state unavailable, not activated: {exc}"]
+        outcome = [f"the activation could not be recorded or written, check the mandate: {exc}"]
     if isinstance(outcome, list):
         print(json.dumps({"ok": False, "errors": outcome}, ensure_ascii=False), file=sys.stderr)
         return 2

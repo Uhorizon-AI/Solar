@@ -486,22 +486,22 @@ class TestRuntimeLimits(DelegationCtlTestCase):
         with mock.patch.object(solar_state.Session, "delegation_decide_append",
                                side_effect=solar_state.StateBusy("locked")):
             err, events = self.activate_with()
-        self.assertIn("not activated", err)
+        self.assertIn("could not be recorded", err)
         self.assertEqual(events, [])
 
     def test_an_activation_that_cannot_be_written_says_so(self):
         from unittest import mock
         with mock.patch.object(Path, "write_text", side_effect=PermissionError(13, "denied")):
             err, events = self.activate_with()
-        self.assertIn("cannot be written", err)
+        self.assertIn("could not be recorded or written", err)
         self.assertEqual(events, [])
 
-    def test_an_activation_whose_event_fails_after_the_file_is_undone(self):
+    def test_an_activation_whose_event_fails_does_not_touch_the_file(self):
         from unittest import mock
         import solar_state
         with mock.patch.object(solar_state, "_register_stream", side_effect=solar_state.StateBusy("locked")):
             err, events = self.activate_with()
-        self.assertIn("not activated", err)
+        self.assertIn("could not be recorded", err)
         self.assertEqual(events, [])
 
     def test_a_revocation_during_the_activation_is_not_lost(self):
