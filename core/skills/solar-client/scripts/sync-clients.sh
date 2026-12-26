@@ -190,18 +190,6 @@ is_solar_entry() {
     grep -Fxq -- "$name" "$target_dir/.solar-managed"
     return
   fi
-  # A broken link into a core or planet that moved, left by a version without the record.
-  if [ "$kind" = "link" ] && [ ! -e "$path" ]; then
-    link="$(readlink "$path")"
-    local folder
-    folder="$(basename "$target_dir")"
-    case "$link" in */core/"$folder/$name") return 0 ;; esac
-    if [[ "$name" == *:* ]]; then
-      case "$link" in
-        */planets/"${name%%:*}"/"$folder/${name#*:}"|*/planets/"${name%%:*}"/*/"$folder/${name#*:}") return 0 ;;
-      esac
-    fi
-  fi
   if [ "$kind" = "toml" ]; then
     [ -f "$path" ] && head -n 1 "$path" | grep -q '^# Auto-generated from .* by sync-clients\.sh$'
     return
@@ -236,9 +224,6 @@ prepare_target() {
     [ "$kind" = "toml" ] && index_name="${name%.toml}.md"
     index_has_name "$index_file" "$index_name" && continue
     if is_solar_entry "$target_dir" "$name" "$index_name" "$index_file" "$kind"; then
-      if [ ! -f "$managed" ] && [ -L "$item" ] && [ ! -e "$item" ]; then
-        log_kept "removed the broken link $item -> $(readlink "$item")"
-      fi
       rm -rf "$item"
       removed=$((removed + 1))
     else
@@ -272,8 +257,12 @@ prepare_target() {
             saved_dir="$(mktemp -d "$(dirname "$target_dir")/.replaced-by-solar/$(date +%Y%m%d%H%M%S).XXXXXX")/$(basename "$target_dir")"
             mkdir "$saved_dir"
           fi
-          mv "$target_dir/$name" "$saved_dir/$name"
-          saved=$((saved + 1))
+          if mv "$target_dir/$name" "$saved_dir/$name" 2>/dev/null; then
+            saved=$((saved + 1))
+          elif [ -e "$target_dir/$name" ]; then
+            log_kept "$target_dir/$name could not be kept aside; left unchanged."
+            continue
+          fi                                   # gone: another sync kept it first
         fi
       fi
       printf '%s|%s\n' "$index_name" "$source" >> "$PUBLISH_INDEX"
