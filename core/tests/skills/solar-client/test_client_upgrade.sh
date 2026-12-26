@@ -67,10 +67,20 @@ assert_ok "skip-prune leaves dummy" test -d "$INSTALL/.cursor/skills/dummy-skill
 
 mkdir -p "$INSTALL/.cursor/skills/dummy-skill2"
 
+# User data in the install folder or in .solar/ must survive (#232).
+mkdir -p "$INSTALL/sun"
+echo 'memory' >"$INSTALL/sun/MEMORY.md"
+echo 'KEY=install' >"$INSTALL/.env"
+echo 'KEY=orphan' >"$WS/.solar/.env"
+
 pushd "$WS" >/dev/null
 bash "$INSTALL_SOLAR" client upgrade >/dev/null 2>&1
 popd >/dev/null
 assert_ok "upgrade prunes .cursor" test ! -d "$INSTALL/.cursor"
+assert_ok "upgrade keeps sun/ in the install" grep -qx memory "$INSTALL/sun/MEMORY.md"
+assert_ok "upgrade keeps .env in the install" grep -qx 'KEY=install' "$INSTALL/.env"
+assert_ok "upgrade keeps an orphan .solar/.env" grep -qx 'KEY=orphan' "$WS/.solar/.env"
+assert_fail "sun/ and .env alone do not ask for an upgrade" solar_client_upgrade_needed "$INSTALL" "$WS"
 assert_ok "upgrade keeps core/" test -f "$INSTALL/core/skills/solar-client/scripts/solar"
 
 LEGACY="$TMP/legacy-mono"
