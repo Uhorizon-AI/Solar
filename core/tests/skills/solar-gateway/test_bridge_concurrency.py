@@ -295,3 +295,54 @@ def test_n8n_gets_a_text_when_the_state_cannot_be_read(monkeypatch, tmp_path):
         server.shutdown()
     assert (status, body["status"], body["reply_text"], body["error"]) == (
         200, "failed", bridge.FAILURE_REPLY, "state_unavailable")
+
+
+def test_a_router_failure_without_text_still_answers_the_chat(monkeypatch, tmp_path):
+    ws = _load_ws(monkeypatch, tmp_path)
+    answer = ws._parse_router_stdout('{"status": "failed", "reply_text": "", "error": "no provider"}', "", _request("x"))
+    assert (answer["reply_text"], answer["error"]) == (ws.FAILURE_REPLY, "no provider")
+
+
+def test_a_router_that_cannot_be_launched_did_not_start(monkeypatch, tmp_path):
+    ws = _load_ws(monkeypatch, tmp_path)
+    monkeypatch.setattr(ws, "AI_ROUTER_PYTHON", str(tmp_path / "missing-python"))
+    answer = ws.call_router(dict(_request("x"), channel="n8n"))
+    assert (answer["status"], answer["not_started"], answer["reply_text"]) == ("failed", True, ws.FAILURE_REPLY)
+
+
+class LosesTheAnswer:
+    """A connection that takes the request and then breaks."""
+
+    received = 0
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *_exc):
+        return False
+
+    async def send(self, _raw):
+        type(self).received += 1
+
+    async def recv(self):
+        raise ConnectionResetError("gone")
+
+
+def test_a_request_whose_answer_was_lost_is_not_run_again(monkeypatch, tmp_path):
+    bridge = _load_bridge(monkeypatch, secret=SECRET, tmp_path=tmp_path)
+    monkeypatch.setattr(LosesTheAnswer, "received", 0)
+    monkeypatch.setattr(bridge, "connect", lambda *_a, **_k: LosesTheAnswer())
+    server, base = _start_server(bridge)
+    try:
+        bodies = [_http_json("POST", f"{base}/webhook/n8n", _n8n_body(), _bearer())[1] for _ in range(2)]
+    finally:
+        server.shutdown()
+    assert [b["reply_text"] for b in bodies] == [bridge.LOST_REPLY] * 2
+    assert LosesTheAnswer.received == 1
+
+
+def test_telegram_is_told_that_the_answer_was_lost(telegram, monkeypatch):
+    bridge, sent = telegram
+    monkeypatch.setattr(bridge, "connect", lambda *_a, **_k: LosesTheAnswer())
+    bridge.WebhookHandler.process_telegram_async("k", _request("x"), "456")
+    assert sent == [("456", bridge.LOST_REPLY)]

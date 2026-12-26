@@ -324,12 +324,19 @@ def answer_continuation(chat_id: str, message_id: str, reply_to: str, text: str)
 # WS bridge communication
 # ---------------------------------------------------------------------------
 
+class AnswerLost(Exception):
+    """The request was sent and its answer never came: it may have been done."""
+
+
 async def request_solar(payload: Dict[str, Any]) -> Dict[str, Any]:
     ws_url = f"ws://{SOLAR_WS_HOST}:{SOLAR_WS_PORT}{SOLAR_WS_PATH}"
     # Keepalive: ping every 60s, wait up to 180s for pong (router timeout ~310s)
     async with connect(ws_url, ping_interval=60, ping_timeout=180) as ws:
-        await ws.send(json.dumps(payload))
-        raw = await ws.recv()
+        try:
+            await ws.send(json.dumps(payload))
+            raw = await ws.recv()
+        except Exception as exc:
+            raise AnswerLost(f"{type(exc).__name__}: {exc}") from exc
         return json.loads(raw)
 
 
@@ -338,6 +345,7 @@ async def request_solar(payload: Dict[str, Any]) -> Dict[str, Any]:
 # ---------------------------------------------------------------------------
 
 FAILURE_REPLY = "Something went wrong and I could not answer your message. Please try again."
+LOST_REPLY = "I lost the answer to your message. It may have been done: please check before you send it again."
 UNDELIVERED_REPLY = "I handled your message, but the answer could not be sent here."
 
 
@@ -624,6 +632,8 @@ class WebhookHandler(BaseHTTPRequestHandler):
         except Exception as exc:
             print(f"[http-bridge] telegram async processing failed ({dedup_key}): {exc}")
             # Telegram already got its 200 and will not send the update again: say it in the chat.
+            if isinstance(exc, AnswerLost):
+                notice = LOST_REPLY
             try:
                 send_telegram(chat_id, notice)
             except Exception as notice_exc:
@@ -866,6 +876,10 @@ class WebhookHandler(BaseHTTPRequestHandler):
                     ledger_id: Optional[str] = rid
                     try:
                         response = asyncio.run(request_solar(request_payload))
+                    except AnswerLost as exc:    # stored: the same request must not run twice
+                        print(f"[http-bridge] n8n answer lost ({rid}): {exc}", flush=True)
+                        response = {"status": "failed", "request_id": rid, "reply_text": LOST_REPLY,
+                                    "error": str(exc)}
                     except Exception as exc:
                         print(f"[http-bridge] n8n request failed ({rid}): {exc}", flush=True)
                         response = {"status": "failed", "request_id": rid, "error": str(exc)}

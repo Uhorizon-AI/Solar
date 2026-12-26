@@ -110,16 +110,21 @@ def _n8n_timeout_result(payload: Dict[str, Any]) -> Dict[str, Any]:
 
 def _n8n_not_started_result(payload: Dict[str, Any]) -> Dict[str, Any]:
     """The time went by waiting for a turn. Nothing ran, so the same request may be sent again."""
-    return {**_n8n_timeout_result(payload), "not_started": True}
+    return {**_n8n_timeout_result(payload), "not_started": True,
+            "error": f"not started: no time left for a turn within the n8n budget ({n8n_sync_timeout_sec()}s)"}
 
 
 def _parse_router_stdout(stdout: str, stderr: str, payload: Dict[str, Any]) -> Dict[str, Any]:
     text = (stdout or "").strip()
     if text:
         try:
-            return json.loads(text)
+            result = json.loads(text)
         except json.JSONDecodeError:
-            pass
+            result = None
+        if isinstance(result, dict):
+            if result.get("status") == "failed" and not result.get("reply_text"):
+                result["reply_text"] = FAILURE_REPLY
+            return result
     error_msg = (stderr or "").strip() or text or "router failed with no output"
     return _failed_router_result(payload, error_msg, reply_text=FAILURE_REPLY)
 
@@ -154,15 +159,19 @@ def call_router(payload: Dict[str, Any], deadline: Optional[float] = None) -> Di
         timeout = budget if deadline is None else deadline - time.monotonic()
         if timeout < min(N8N_MIN_START_SEC, budget / 3):
             return _n8n_not_started_result(payload)
-        proc = subprocess.Popen(
-            cmd,
-            stdin=subprocess.PIPE,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
-            cwd=str(_SOLAR_WORKSPACE),
-            start_new_session=True,
-        )
+        try:
+            proc = subprocess.Popen(
+                cmd,
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                cwd=str(_SOLAR_WORKSPACE),
+                start_new_session=True,
+            )
+        except OSError as exc:
+            return {**_failed_router_result(payload, f"router not started: {exc}", reply_text=FAILURE_REPLY),
+                    "not_started": True}
         try:
             stdout, stderr = proc.communicate(input=stdin_payload, timeout=timeout)
         except subprocess.TimeoutExpired:
