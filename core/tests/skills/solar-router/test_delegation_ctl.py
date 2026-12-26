@@ -396,7 +396,9 @@ class TestRuntimeLimits(DelegationCtlTestCase):
             self.assertTrue(mandates.check_mandate("fixture-active", action)["ok"])
         self.write_events("fixture-active", {"ts": "2026-01-01T00:00:00Z", "event": "stop_requested"})
         for action in ("status", "check"):
-            self.assertFalse(mandates.check_mandate("fixture-active", action)["ok"])
+            self.assertEqual(mandates.check_mandate("fixture-active", action)["errors"], ["runtime stop requested"])
+            self.assertEqual(self.cli("check", "fixture-active", "--action", action).returncode, 2)
+        self.assertEqual(self.cli("check", "fixture-active").returncode, 0, "a query of the file")
         self.break_state()
         for action in ("status", "check"):
             errors = mandates.check_mandate("fixture-active", action)["errors"]

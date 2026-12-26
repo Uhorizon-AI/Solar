@@ -410,16 +410,17 @@ def validate_mandate(
                 errors.append(f"execute requires mode=active (mode={mode})")
         elif mode not in {"shadow", "active", "paused", "revoked"} and mode:
             errors.append(f"execute requires mode=active (mode={mode})")
-        # Stop conditions and cadence apply to every A3 action, whatever its name.
-        errors.extend(
-            runtime_limit_errors(
-                path,
-                text,
-                action=action or "status",
-                requested_items=requested_items,
-                automated=automated,
+        # Stop conditions and cadence apply to every named action. No action is a query of the file.
+        if action:
+            errors.extend(
+                runtime_limit_errors(
+                    path,
+                    text,
+                    action=action,
+                    requested_items=requested_items,
+                    automated=automated,
+                )
             )
-        )
 
     if not name:
         errors.append("name missing")
@@ -452,7 +453,7 @@ def cmd_status(_: argparse.Namespace) -> int:
     return 0
 
 
-def check_mandate(name: str, action: str = "status", *, items: int | None = None,
+def check_mandate(name: str, action: str = "", *, items: int | None = None,
                   automated: bool = False) -> dict:
     path = find_mandate(name)
     errors = validate_mandate(
@@ -625,7 +626,7 @@ def main() -> int:
 
     p = sub.add_parser("check")
     p.add_argument("name")
-    p.add_argument("--action", default="status")
+    p.add_argument("--action", default="")
     p.add_argument("--items", type=int, default=None)
     p.add_argument(
         "--automated",
