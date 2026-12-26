@@ -27,6 +27,27 @@ class ManagedProcessTests(unittest.TestCase):
             time.sleep(1.5)
             self.assertFalse(sentinel.exists())
 
+    def test_a_cancellation_check_that_fails_does_not_stop_the_run(self):
+        calls=[]
+        def unknown():
+            calls.append(1)
+            if len(calls)>1: raise RuntimeError('state unavailable')
+            return False
+        p=run_managed([sys.executable,'-c','import time; time.sleep(.5); print("done")'],cancelled=unknown)
+        self.assertEqual((p.returncode,p.stdout.strip()),(0,'done'))
+        self.assertGreater(len(calls),2)
+
+    def test_a_cancellation_is_still_seen_after_a_failed_check(self):
+        calls=[]
+        def flaky():
+            calls.append(1)
+            if len(calls)==2: raise RuntimeError('state unavailable')
+            return len(calls)>3
+        started=time.monotonic()
+        with self.assertRaises(ProcessCancelled):
+            run_managed([sys.executable,'-c','import time; time.sleep(20)'],cancelled=flaky)
+        self.assertLess(time.monotonic()-started,10)
+
     def test_timeout(self):
         import subprocess
         with self.assertRaises(subprocess.TimeoutExpired):
