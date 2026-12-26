@@ -11,6 +11,8 @@ The format is based on Keep a Changelog.
 - client (#232): `solar client sync` removes and replaces only what it published in `.claude`, `.cursor` and `.gemini` (names recorded in `.solar-managed`), so personal skills, agents and commands stay. A symlinked destination is reported and not touched. A `.vscode/settings.json` with comments or trailing commas is reported and left unchanged
 - gateway, telegram (#232): onboarding moves the bot token and the n8n secret to the process store before removing them from `.env`; a value it cannot store stays there with a warning
 - gateway (#236): the WebSocket bridge keeps accepting messages while a long request runs. Before, the next one timed out after 10 s and was dropped. Messages of one chat still run in order. An n8n request spends its 90 s budget waiting for its turn too, and never starts after it. If a message cannot be processed or answered, the chat gets a notice, also through n8n
+- mandates (#234): when the runtime state cannot be read, a mandate is refused with `runtime state unavailable`. Before, its events came back empty and a stop order was ignored. Stop orders also apply to actions named `status` or `check`, and to one that arrives while usage is being reserved
+- mandates (#243): `activate` refuses while there is a stop order, `status` shows `health=stopped`, and `check --action ""` is refused instead of read as a query. `record-result` and `revoke` no longer end in a traceback when the state cannot be read
 
 ## [0.67.2] - 2026-12-25
 

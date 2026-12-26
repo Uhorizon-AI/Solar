@@ -5871,8 +5871,9 @@ class Session(_ContinuationMixin):
             "SELECT row FROM delegation_events WHERE mandate = ? AND stream = ? ORDER BY seq",
             (mandate, stream))]
 
-    def delegation_decide_append(self, mandate: str, stream: str, decide):
-        """One transaction: `decide(events)` returns a row to append, or a list of errors."""
+    def delegation_decide_append(self, mandate: str, stream: str, decide, apply=None):
+        """One transaction: `decide(events)` returns a row to append, or a list of errors.
+        `apply()` runs once the row is in and before the commit: if it raises, no row stays."""
         with _transaction(self.conn) as conn:
             events = [json.loads(r[0]) for r in conn.execute(
                 "SELECT row FROM delegation_events WHERE mandate = ? AND stream = ? ORDER BY seq",
@@ -5885,6 +5886,8 @@ class Session(_ContinuationMixin):
             conn.execute("INSERT INTO delegation_events (mandate, stream, ts, row) "
                          "VALUES (?, ?, ?, ?)",
                          (mandate, stream, outcome.get("ts"), line))
+            if apply is not None:
+                apply()
             return outcome
 
     # -- overview ----------------------------------------------------------

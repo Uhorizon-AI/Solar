@@ -11,6 +11,7 @@ import argparse
 import json
 import os
 import re
+import sqlite3
 import sys
 import uuid
 from datetime import datetime, timedelta, timezone
@@ -35,6 +36,10 @@ def workspace() -> Path:
         return Path(raw)
     found, _ = resolve_solar_paths()
     return found
+
+# What reading the events can raise. It is reported as an error of the mandate, never as "no events":
+# a stop order that cannot be read must not look like one that was never given.
+STATE_ERRORS = (solar_state.StateError, sqlite3.Error, OSError, ValueError)
 
 REQUIRED_FIELDS = (
     "name",
@@ -147,11 +152,8 @@ def valid_shadow_evidence(
     intended_action ∈ allowed_actions ∩ shadow_safe_actions.
     """
     safe = safe_actions if safe_actions is not None else set(DEFAULT_SHADOW_SAFE_ACTIONS)
-    try:
-        with solar_state.session() as store:
-            lines = store.delegation_events(stem, "shadow")
-    except solar_state.StateError:
-        return []
+    with solar_state.session() as store:
+        lines = store.delegation_events(stem, "shadow")
     valid: list[dict[str, Any]] = []
     for record in lines:
         if not isinstance(record, dict):
@@ -185,11 +187,9 @@ def _append(stem: str, stream: str, row: dict) -> None:
 
 
 def runtime_events(stem: str) -> list[dict[str, Any]]:
-    try:
-        with solar_state.session() as store:
-            return store.delegation_events(stem, "events")
-    except solar_state.StateError:
-        return []
+    """The recorded events. Raises when the state cannot be read (STATE_ERRORS)."""
+    with solar_state.session() as store:
+        return store.delegation_events(stem, "events")
 
 
 def list_block_items(text: str, key: str) -> set[str]:
@@ -268,18 +268,33 @@ def daily_usage(events: list[dict[str, Any]], day: str | None = None) -> int:
     return total
 
 
+def stop_order_errors(events: list[dict[str, Any]]) -> list[str]:
+    return ["runtime stop requested"] if any(e.get("event") == "stop_requested" for e in events) else []
+
+
+def failure_errors(events: list[dict[str, Any]]) -> list[str]:
+    failures = 0
+    for event in reversed([e for e in events if e.get("event") == "execution_result"]):
+        if event.get("result") != "failure":
+            break
+        failures += 1
+    return [f"stop condition met: consecutive failures={failures}"] if failures >= 3 else []
+
+
 def runtime_limit_errors(
     path: Path,
     text: str,
     *,
     action: str | None = None,
     requested_items: int | None = None,
-    operational: bool = True,
     automated: bool = False,
     events: list[dict[str, Any]] | None = None,
 ) -> list[str]:
     errors: list[str] = []
-    runtime = events if events is not None else runtime_events(path.stem)
+    try:
+        runtime = events if events is not None else runtime_events(path.stem)
+    except STATE_ERRORS as exc:
+        return [f"runtime state unavailable, stop orders and limits cannot be checked: {exc}"]
     limit = max_items_per_day(text)
     # Volume caps apply to work that consumes quota (score/run/…), not to
     # shadow-safe probes (dry-run/validate/status).
@@ -298,20 +313,8 @@ def runtime_limit_errors(
                     f"daily volume limit: used={used} requested={requested_items} max={limit}"
                 )
 
-    if not operational:
-        return errors
-
-    if any(event.get("event") == "stop_requested" for event in runtime):
-        errors.append("runtime stop requested")
-
+    errors.extend(stop_order_errors(runtime) + failure_errors(runtime))
     results = [event for event in runtime if event.get("event") == "execution_result"]
-    consecutive_failures = 0
-    for event in reversed(results):
-        if event.get("result") != "failure":
-            break
-        consecutive_failures += 1
-    if consecutive_failures >= 3:
-        errors.append(f"stop condition met: consecutive failures={consecutive_failures}")
 
     # Cadence belongs to scheduled automation. A human asking for one more run is
     # a fresh A2, not a mandate violation. Unknown frequency strings fail closed
@@ -380,7 +383,13 @@ def validate_mandate(
         if not allowed:
             allowed = list_block_items(text, "allowed_actions")
         safe = shadow_safe_actions(text)
-        if shadow_evidence_count(path.stem, allowed, safe) < 1:
+        try:
+            evidence = shadow_evidence_count(path.stem, allowed, safe)
+            errors.extend(stop_order_errors(runtime_events(path.stem)))
+        except STATE_ERRORS as exc:
+            evidence = None
+            errors.append(f"runtime state unavailable, evidence and stop orders cannot be checked: {exc}")
+        if evidence is not None and evidence < 1:
             errors.append(
                 "no valid shadow evidence in shadow.jsonl — need JSON with "
                 "mode=shadow, applied=false, intended_action in "
@@ -388,7 +397,9 @@ def validate_mandate(
             )
 
     if for_execute:
-        if action and action not in {"status", "check", ""}:
+        if action is not None and not action.strip():
+            errors.append("action is empty: name the action, or leave it out to read the mandate file")
+        elif action and action not in {"status", "check"}:
             allowed = list_items(text, "allowed_actions", "systems")
             if not allowed:
                 allowed = list_block_items(text, "allowed_actions")
@@ -403,19 +414,19 @@ def validate_mandate(
                     )
             elif mode != "active":
                 errors.append(f"execute requires mode=active (mode={mode})")
-            # Stop conditions and cadence apply to every executable A3 action.
+        elif mode not in {"shadow", "active", "paused", "revoked"} and mode:
+            errors.append(f"execute requires mode=active (mode={mode})")
+        # Stop conditions and cadence apply to every named action. No action is a query of the file.
+        if action is not None:
             errors.extend(
                 runtime_limit_errors(
                     path,
                     text,
                     action=action,
                     requested_items=requested_items,
-                    operational=True,
                     automated=automated,
                 )
             )
-        elif mode not in {"shadow", "active", "paused", "revoked"} and mode:
-            errors.append(f"execute requires mode=active (mode={mode})")
 
     if not name:
         errors.append("name missing")
@@ -439,6 +450,15 @@ def cmd_status(_: argparse.Namespace) -> int:
         text = read_text(path)
         errs = validate_mandate(path)
         health = "ok" if not errs else f"invalid({len(errs)})"
+        try:
+            events = runtime_events(path.stem)
+            stops, blocked = stop_order_errors(events) + failure_errors(events), "stopped"
+        except STATE_ERRORS as exc:
+            blocked = "unknown"
+            stops = [f"runtime state unavailable, stop orders cannot be checked: {exc}"]
+        if stops and not errs:
+            health = blocked
+        errs = errs + stops
         print(
             f"- {path.name}: name={get_field(text,'name')} mode={get_field(text,'mode')} "
             f"expires={get_field(text,'expires_at')} health={health}"
@@ -448,13 +468,14 @@ def cmd_status(_: argparse.Namespace) -> int:
     return 0
 
 
-def check_mandate(name: str, action: str = "status", *, items: int | None = None,
+def check_mandate(name: str, action: str | None = None, *, items: int | None = None,
                   automated: bool = False) -> dict:
     path = find_mandate(name)
     errors = validate_mandate(
         path, for_execute=True, action=action, requested_items=items, automated=automated)
     return {
         "name": name,
+        "query_only": action is None,      # the file was read: this answer authorizes no work
         "path": str(path),
         "ok": not errors,
         "errors": errors,
@@ -486,11 +507,12 @@ def cmd_record_usage(args: argparse.Namespace) -> int:
         return 2
 
     def decide(events: list[dict[str, Any]]):
-        volume_errors = runtime_limit_errors(
+        # Again inside the transaction: a stop may have arrived since the first check.
+        limit_errors = runtime_limit_errors(
             path, text, action=args.action, requested_items=args.items,
-            operational=False, events=events)
-        if volume_errors:
-            return volume_errors
+            automated=getattr(args, "automated", False), events=events)
+        if limit_errors:
+            return limit_errors
         return {
             "ts": utc_now(),
             "event": "usage_reserved",
@@ -500,8 +522,11 @@ def cmd_record_usage(args: argparse.Namespace) -> int:
             "items": args.items,
         }
 
-    with solar_state.session() as store:
-        outcome = store.delegation_decide_append(path.stem, "events", decide)
+    try:
+        with solar_state.session() as store:
+            outcome = store.delegation_decide_append(path.stem, "events", decide)
+    except STATE_ERRORS as exc:
+        outcome = [f"runtime state unavailable, nothing was reserved: {exc}"]
     if isinstance(outcome, list):
         print(json.dumps({"ok": False, "errors": outcome}, ensure_ascii=False), file=sys.stderr)
         return 2
@@ -509,13 +534,28 @@ def cmd_record_usage(args: argparse.Namespace) -> int:
     return 0
 
 
+def write_mandate(path: Path, text: str) -> None:
+    path.write_text(text if text.endswith("\n") else text + "\n", encoding="utf-8")
+
+
 def cmd_revoke(args: argparse.Namespace) -> int:
     path = find_mandate(args.name)
-    text = read_text(path)
-    text = set_field(text, "mode", "revoked")
-    text = set_field(text, "revoked_at", utc_now())
-    path.write_text(text if text.endswith("\n") else text + "\n", encoding="utf-8")
-    _append(path.stem, "events", {"ts": utc_now(), "event": "revoked", "name": args.name})
+
+    def write_revoked() -> None:
+        text = set_field(read_text(path), "mode", "revoked")
+        write_mandate(path, set_field(text, "revoked_at", utc_now()))
+
+    def decide(_events: list[dict[str, Any]]):
+        write_revoked()                        # inside the transaction: `activate` cannot write over it
+        return {"ts": utc_now(), "event": "revoked", "name": args.name}
+
+    write_revoked()                            # at once: revoking never waits for the state
+    try:
+        with solar_state.session() as store:
+            store.delegation_decide_append(path.stem, "events", decide)
+    except STATE_ERRORS as exc:
+        write_revoked()                        # again, in case an `activate` ended meanwhile
+        print(f"warning: the mandate is revoked, but the event was not recorded: {exc}", file=sys.stderr)
     print(f"revoked {path}")
     return 0
 
@@ -563,7 +603,12 @@ def cmd_shadow_log(args: argparse.Namespace) -> int:
         "details": args.details or "",
         "applied": applied,
     }
-    _append(path.stem, "shadow", record)
+    try:
+        _append(path.stem, "shadow", record)
+    except STATE_ERRORS as exc:
+        print(json.dumps({"ok": False, "errors": [f"runtime state unavailable, nothing was recorded: {exc}"]},
+                         ensure_ascii=False), file=sys.stderr)
+        return 2
     print(json.dumps(record, ensure_ascii=False))
     return 0
 
@@ -581,11 +626,31 @@ def cmd_activate(args: argparse.Namespace) -> int:
     if errors:
         print(json.dumps({"ok": False, "errors": errors}, ensure_ascii=False), file=sys.stderr)
         return 2
-    text = read_text(path)
-    text = set_field(text, "mode", "active")
-    text = set_field(text, "activated_at", utc_now())
-    path.write_text(text if text.endswith("\n") else text + "\n", encoding="utf-8")
-    _append(path.stem, "events", {"ts": utc_now(), "event": "activated", "name": args.name})
+
+    active = ""
+
+    def decide(events: list[dict[str, Any]]):
+        # Again inside the transaction, where the file is written too: a stop or a revocation may
+        # have arrived since the validation, and the next one waits for this to end.
+        nonlocal active
+        text = read_text(path)
+        if get_field(text, "mode") not in {"shadow", "paused"} or get_field(text, "revoked_at"):
+            return [f"the mandate changed while activating (mode={get_field(text, 'mode')})"]
+        refused = stop_order_errors(events)
+        if refused:
+            return refused
+        active = set_field(set_field(text, "mode", "active"), "activated_at", utc_now())
+        return {"ts": utc_now(), "event": "activated", "name": args.name}
+
+    try:
+        with solar_state.session() as store:   # the file goes last: if either fails, neither stays
+            outcome = store.delegation_decide_append(
+                path.stem, "events", decide, apply=lambda: write_mandate(path, active))
+    except STATE_ERRORS as exc:
+        outcome = [f"the activation could not be recorded or written, check the mandate: {exc}"]
+    if isinstance(outcome, list):
+        print(json.dumps({"ok": False, "errors": outcome}, ensure_ascii=False), file=sys.stderr)
+        return 2
     print(f"activated {path}")
     return 0
 
@@ -603,7 +668,13 @@ def cmd_record_result(args: argparse.Namespace) -> int:
         "result": args.result,
         "exit_code": args.exit_code,
     }
-    _append(path.stem, "events", record)
+    try:
+        _append(path.stem, "events", record)
+    except STATE_ERRORS as exc:
+        print(json.dumps({"ok": False, "errors": [
+            f"runtime state unavailable, this {args.result} was not recorded; record it again: {exc}"]},
+            ensure_ascii=False), file=sys.stderr)
+        return 2
     print(json.dumps(record, ensure_ascii=False))
     return 0
 
@@ -617,7 +688,7 @@ def main() -> int:
 
     p = sub.add_parser("check")
     p.add_argument("name")
-    p.add_argument("--action", default="status")
+    p.add_argument("--action", default=None)
     p.add_argument("--items", type=int, default=None)
     p.add_argument(
         "--automated",
