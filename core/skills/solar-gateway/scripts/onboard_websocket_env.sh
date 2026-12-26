@@ -23,7 +23,8 @@ if grep -Eq '^[[:space:]]*(export[[:space:]]+)?SOLAR_N8N_WEBHOOK_SECRET[[:space:
   secret_note=""
 fi
 
-WORK_ENV_FILE="$(mktemp)"
+# Next to .env, so the last `mv` is a rename and never a half-written copy.
+WORK_ENV_FILE="$(mktemp "$ROOT_ENV_FILE.XXXXXX")"
 cp "$ROOT_ENV_FILE" "$WORK_ENV_FILE"
 cleanup() {
   rm -f "$WORK_ENV_FILE" "${tmp:-}"

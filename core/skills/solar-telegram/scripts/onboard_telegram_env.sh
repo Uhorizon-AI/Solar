@@ -91,22 +91,25 @@ block_file="$(mktemp)"
   echo "TELEGRAM_DISABLE_PREVIEW=${disable_preview}"
 } >"$block_file"
 
+# Built whole next to .env, then renamed over it: a failure halfway leaves .env as it was.
+new_env="$(mktemp "$ROOT_ENV_FILE.XXXXXX")"
+trap 'rm -f "$new_env" "$block_file" "$tmp"' EXIT
 if [[ -n "$insert_line" ]]; then
-  : >"$ROOT_ENV_FILE"
   if (( insert_line > 1 )); then
-    sed -n "1,$((insert_line - 1))p" "$tmp" >>"$ROOT_ENV_FILE"
-    printf '\n' >>"$ROOT_ENV_FILE"
+    sed -n "1,$((insert_line - 1))p" "$tmp" >>"$new_env"
+    printf '\n' >>"$new_env"
   fi
-  cat "$block_file" >>"$ROOT_ENV_FILE"
-  printf '\n' >>"$ROOT_ENV_FILE"
-  sed -n "${insert_line},\$p" "$tmp" >>"$ROOT_ENV_FILE"
+  cat "$block_file" >>"$new_env"
+  printf '\n' >>"$new_env"
+  sed -n "${insert_line},\$p" "$tmp" >>"$new_env"
 else
-  mv "$tmp" "$ROOT_ENV_FILE"
-  if [[ -s "$ROOT_ENV_FILE" ]]; then
-    printf '\n' >>"$ROOT_ENV_FILE"
+  cat "$tmp" >>"$new_env"
+  if [[ -s "$new_env" ]]; then
+    printf '\n' >>"$new_env"
   fi
-  cat "$block_file" >>"$ROOT_ENV_FILE"
+  cat "$block_file" >>"$new_env"
 fi
+mv "$new_env" "$ROOT_ENV_FILE"
 rm -f "$block_file" "$tmp"
 
 echo ""

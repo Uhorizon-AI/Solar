@@ -64,6 +64,19 @@ check() {
   assert_ok "$name: keeps the secret when the store is not available" grep -qx "$key=value-three" "$ws/.env"
 }
 
+# A write that fails halfway (full disk, interruption) leaves .env as it was.
+interrupted="$TMP/interrupted"
+mkdir -p "$interrupted/bin"
+printf '#!/bin/sh\ncase "$1$2" in -n*p) exit 1 ;; esac\nexec /usr/bin/sed "$@"\n' >"$interrupted/bin/sed"
+chmod +x "$interrupted/bin/sed"
+printf 'OTHER_SECRET=keep\n\n# [solar-gateway] required environment\nSOLAR_WS_PORT=1\n' >"$interrupted/.env"
+cp "$interrupted/.env" "$TMP/before"
+(cd "$interrupted" && PATH="$interrupted/bin:$PATH" SOLAR_SECRETS_FILE="$TMP/interrupted-store/installation.env" \
+  bash "$SKILLS/solar-telegram/scripts/onboard_telegram_env.sh" >/dev/null 2>&1) && failed=0 || failed=1
+assert_ok "interrupted: the script fails" test "$failed" -eq 1
+assert_ok "interrupted: .env is untouched" cmp -s "$TMP/before" "$interrupted/.env"
+assert_ok "interrupted: no copy of .env is left behind" test -z "$(find "$interrupted" -name '.env.*')"
+
 check telegram "$SKILLS/solar-telegram/scripts/onboard_telegram_env.sh" TELEGRAM_BOT_TOKEN TELEGRAM_CHAT_ID
 check gateway "$SKILLS/solar-gateway/scripts/onboard_websocket_env.sh" SOLAR_N8N_WEBHOOK_SECRET SOLAR_WS_PORT
 
