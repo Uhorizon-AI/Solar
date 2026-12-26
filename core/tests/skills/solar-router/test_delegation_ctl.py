@@ -453,20 +453,48 @@ class TestRuntimeLimits(DelegationCtlTestCase):
         self.assertTrue(any("fixture-shadow.yaml" in li and "health=stopped" in li for li in lines), lines)
         self.assertTrue(any("fixture-active.yaml" in li and "health=ok" in li for li in lines), lines)
 
-    def test_activation_is_refused_when_its_event_cannot_be_recorded(self):
+    def activate_with(self, **patches):
+        """`activate` after a valid shadow entry, with something that goes wrong past the validation."""
         import contextlib
         import io
         from unittest import mock
         import mandates
-        import solar_state
         self.assertEqual(self.cli("shadow-log", "fixture-shadow", "--action", "dry-run").returncode, 0)
         err = io.StringIO()
-        with mock.patch.object(mandates, "_append", side_effect=solar_state.StateBusy("locked")), \
-                contextlib.redirect_stderr(err):
+        with mock.patch.dict(vars(mandates), patches), contextlib.redirect_stderr(err):
             code = mandates.cmd_activate(SimpleNamespace(name="fixture-shadow", i_approve=True))
         self.assertEqual(code, 2)
-        self.assertIn("not activated", err.getvalue())
         self.assertIn("mode: shadow", (self.del_dir / "fixture-shadow.yaml").read_text(encoding="utf-8"))
+        return err.getvalue(), [e["event"] for e in mandates.runtime_events("fixture-shadow")]
+
+    def test_a_stop_that_arrives_before_the_activation_is_obeyed(self):
+        import mandates
+        real = mandates.validate_mandate
+
+        def then_stop(*args, **kwargs):
+            errors = real(*args, **kwargs)
+            self.write_events("fixture-shadow", {"ts": "2026-01-01T00:00:00Z", "event": "stop_requested"})
+            return errors
+
+        err, events = self.activate_with(validate_mandate=then_stop)
+        self.assertIn("stop requested", err)
+        self.assertEqual(events, ["stop_requested"])
+
+    def test_activation_is_refused_when_its_event_cannot_be_recorded(self):
+        from unittest import mock
+        import solar_state
+        with mock.patch.object(solar_state.Session, "delegation_decide_append",
+                               side_effect=solar_state.StateBusy("locked")):
+            err, events = self.activate_with()
+        self.assertIn("not activated", err)
+        self.assertEqual(events, [])
+
+    def test_an_activation_that_cannot_be_written_says_so(self):
+        from unittest import mock
+        with mock.patch.object(Path, "write_text", side_effect=PermissionError(13, "denied")):
+            err, events = self.activate_with()
+        self.assertIn("cannot be written", err)
+        self.assertEqual(events, ["activated", "activation_failed"])
 
     def test_an_empty_action_is_not_a_query(self):
         proc = self.cli("check", "fixture-active", "--action", "")
@@ -476,6 +504,10 @@ class TestRuntimeLimits(DelegationCtlTestCase):
 
     def test_results_and_revocation_with_unreadable_state(self):
         self.break_state()
+        self.assertIn("health=unknown", self.cli("status").stdout)
+        proc = self.cli("shadow-log", "fixture-shadow", "--action", "dry-run")
+        self.assertEqual(proc.returncode, 2, proc.stderr)
+        self.assertTrue(any("nothing was recorded" in e for e in self.payload(proc)["errors"]))
         proc = self.cli("record-result", "fixture-active", "--result", "failure", "--exit-code", "1")
         self.assertEqual(proc.returncode, 2, proc.stderr)
         self.assertTrue(any("was not recorded" in e for e in self.payload(proc)["errors"]))

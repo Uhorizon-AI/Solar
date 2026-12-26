@@ -452,11 +452,12 @@ def cmd_status(_: argparse.Namespace) -> int:
         health = "ok" if not errs else f"invalid({len(errs)})"
         try:
             events = runtime_events(path.stem)
-            stops = stop_order_errors(events) + failure_errors(events)
+            stops, blocked = stop_order_errors(events) + failure_errors(events), "stopped"
         except STATE_ERRORS as exc:
+            blocked = "unknown"
             stops = [f"runtime state unavailable, stop orders cannot be checked: {exc}"]
         if stops and not errs:
-            health = "stopped"
+            health = blocked
         errs = errs + stops
         print(
             f"- {path.name}: name={get_field(text,'name')} mode={get_field(text,'mode')} "
@@ -590,7 +591,12 @@ def cmd_shadow_log(args: argparse.Namespace) -> int:
         "details": args.details or "",
         "applied": applied,
     }
-    _append(path.stem, "shadow", record)
+    try:
+        _append(path.stem, "shadow", record)
+    except STATE_ERRORS as exc:
+        print(json.dumps({"ok": False, "errors": [f"runtime state unavailable, nothing was recorded: {exc}"]},
+                         ensure_ascii=False), file=sys.stderr)
+        return 2
     print(json.dumps(record, ensure_ascii=False))
     return 0
 
@@ -611,13 +617,25 @@ def cmd_activate(args: argparse.Namespace) -> int:
     text = read_text(path)
     text = set_field(text, "mode", "active")
     text = set_field(text, "activated_at", utc_now())
+
+    def decide(events: list[dict[str, Any]]):
+        # Again inside the transaction: a stop may have arrived since the validation.
+        return stop_order_errors(events) or {"ts": utc_now(), "event": "activated", "name": args.name}
+
     try:                                       # recorded first: no mandate is active without its event
-        _append(path.stem, "events", {"ts": utc_now(), "event": "activated", "name": args.name})
+        with solar_state.session() as store:
+            outcome = store.delegation_decide_append(path.stem, "events", decide)
     except STATE_ERRORS as exc:
-        print(json.dumps({"ok": False, "errors": [f"runtime state unavailable, not activated: {exc}"]},
-                         ensure_ascii=False), file=sys.stderr)
+        outcome = [f"runtime state unavailable, not activated: {exc}"]
+    if not isinstance(outcome, list):
+        try:
+            path.write_text(text if text.endswith("\n") else text + "\n", encoding="utf-8")
+        except OSError as exc:
+            outcome = [f"the mandate file cannot be written, not activated: {exc}"]
+            _append(path.stem, "events", {"ts": utc_now(), "event": "activation_failed", "name": args.name})
+    if isinstance(outcome, list):
+        print(json.dumps({"ok": False, "errors": outcome}, ensure_ascii=False), file=sys.stderr)
         return 2
-    path.write_text(text if text.endswith("\n") else text + "\n", encoding="utf-8")
     print(f"activated {path}")
     return 0
 

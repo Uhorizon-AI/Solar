@@ -58,8 +58,9 @@ Exit codes: `0` ok · `1` mandate not found · `2` refused (fail-closed).
   and never authorizes work (`query_only: true` in its answer). An empty `--action ""` is refused.
   Always pass the real action; one named `status` or `check` needs no entry in `allowed_actions`
   but obeys stop orders like any other.
-- `status` shows `health=stopped` for a valid mandate that a stop condition blocks. `activate`
-  refuses while there is a stop order. `revoke` works with unreadable state and warns that the
+- `status` shows `health=stopped` for a valid mandate that a stop condition blocks, and
+  `health=unknown` when the state cannot be read. `activate` refuses while there is a stop order;
+  three failures in a row do not prevent it, but keep refusing work until a success is recorded. `revoke` works with unreadable state and warns that the
   event was not recorded; `record-result` exits `2` so the caller records it again.
 - `activate` requires `--i-approve` (owner A2 formal) **and** at least one **valid**
   entry in `<runtime root>/delegations/<name>/shadow.jsonl`: JSON object with
@@ -78,7 +79,7 @@ Exit codes: `0` ok · `1` mandate not found · `2` refused (fail-closed).
 ## Evidence
 
 - `shadow.jsonl` — intended actions while in shadow (`applied: false`).
-- `events.jsonl` — `usage_reserved`, `execution_result`, `activated`, `revoked`,
+- `events.jsonl` — `usage_reserved`, `execution_result`, `activated`, `activation_failed`, `revoked`,
   `stop_requested`.
 
 Runtime paths are overridable via `SOLAR_DELEGATIONS_DIR` and
