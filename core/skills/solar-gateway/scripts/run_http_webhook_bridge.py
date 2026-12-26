@@ -337,7 +337,8 @@ async def request_solar(payload: Dict[str, Any]) -> Dict[str, Any]:
 # Telegram helpers
 # ---------------------------------------------------------------------------
 
-TELEGRAM_FAILURE_REPLY = "Something went wrong and I could not answer your message. Please try again."
+FAILURE_REPLY = "Something went wrong and I could not answer your message. Please try again."
+UNDELIVERED_REPLY = "I handled your message, but the answer could not be sent here."
 
 
 def send_telegram(chat_id: str, text: str) -> None:
@@ -606,8 +607,10 @@ class WebhookHandler(BaseHTTPRequestHandler):
         chat_id: str,
     ) -> None:
         success = False
+        notice = FAILURE_REPLY
         try:
             response = asyncio.run(request_solar(request_payload))
+            notice = UNDELIVERED_REPLY           # already handled: asking for a retry could repeat its effects
             decision_kind = (response.get("decision") or {}).get("kind", "direct_reply")
             reply_text = response.get("reply_text", "No response from solar.")
 
@@ -622,7 +625,7 @@ class WebhookHandler(BaseHTTPRequestHandler):
             print(f"[http-bridge] telegram async processing failed ({dedup_key}): {exc}")
             # Telegram already got its 200 and will not send the update again: say it in the chat.
             try:
-                send_telegram(chat_id, TELEGRAM_FAILURE_REPLY)
+                send_telegram(chat_id, notice)
             except Exception as notice_exc:
                 print(f"[http-bridge] telegram failure notice not sent ({dedup_key}): {notice_exc}")
         finally:
@@ -843,13 +846,21 @@ class WebhookHandler(BaseHTTPRequestHandler):
                         "metadata": metadata,
                     }
 
-                    response = asyncio.run(request_solar(request_payload))
+                    ledger_id: Optional[str] = rid
+                    try:
+                        response = asyncio.run(request_solar(request_payload))
+                    except Exception as exc:
+                        print(f"[http-bridge] n8n request failed ({rid}): {exc}", flush=True)
+                        response = {"status": "failed", "request_id": rid, "error": str(exc)}
+                        ledger_id = None         # not an answer: the same request may be sent again
+                    if response.get("status") == "failed" and not response.get("reply_text"):
+                        response["reply_text"] = FAILURE_REPLY      # n8n sends this field to the chat
                     body = {
                         "bridge": BRIDGE_NAME,
                         "route": self.path.split("?", 1)[0],
                         **response,
                     }
-                    self.write_n8n_json(HTTPStatus.OK, body, rid)
+                    self.write_n8n_json(HTTPStatus.OK, body, ledger_id)
                     return
 
             else:

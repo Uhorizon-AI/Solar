@@ -55,7 +55,7 @@ Telegram → n8n Telegram Trigger → POST /webhook/n8n (Authorization: Bearer)
 5. WebSocket core returns `reply_text`.
 6. HTTP bridge sends `reply_text` to Telegram chat with Bot API. If the request or the reply fails, it sends a short failure notice instead.
 
-The WebSocket core keeps accepting messages while the router runs. Messages of one conversation (`session_id`) run one at a time, in order; different conversations run at the same time.
+The WebSocket core keeps accepting messages while the router runs. Messages of one conversation (`session_id`, else `user_id`) run one at a time; different conversations run at the same time. The n8n budget (`SOLAR_N8N_SYNC_TIMEOUT_SEC`) includes the wait for a turn. When a request fails, the n8n answer is still HTTP 200, with `status: failed` and a short `reply_text` to send.
 
 ## Tunnel modes
 

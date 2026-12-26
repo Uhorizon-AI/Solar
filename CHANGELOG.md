@@ -7,7 +7,7 @@ The format is based on Keep a Changelog.
 ## [Unreleased]
 
 ### Fixed
-- gateway (#236): the WebSocket bridge keeps accepting messages while a long request runs. Before, the next one timed out after 10 s and was dropped. Messages of one chat still run in order. If a Telegram message cannot be processed or answered, the chat gets a notice
+- gateway (#236): the WebSocket bridge keeps accepting messages while a long request runs. Before, the next one timed out after 10 s and was dropped. Messages of one chat still run in order. An n8n request spends its 90 s budget waiting for its turn too, and never starts after it. If a message cannot be processed or answered, the chat gets a notice, also through n8n
 
 ## [0.67.2] - 2026-12-25
 

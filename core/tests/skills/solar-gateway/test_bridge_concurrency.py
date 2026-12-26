@@ -8,7 +8,7 @@ import time
 
 import pytest
 
-from test_http_n8n_auth import _load_bridge
+from test_http_n8n_auth import SECRET, _bearer, _http_json, _load_bridge, _n8n_body, _start_server
 from test_websocket_n8n_cut import _load_ws
 
 LONG = 5.0          # how long a blocked router waits before the test gives up on it
@@ -45,7 +45,7 @@ def test_a_following_message_is_answered_while_a_long_one_runs(monkeypatch, tmp_
     ws = _load_ws(monkeypatch, tmp_path)
     second_done = threading.Event()
 
-    def router(payload):
+    def router(payload, _deadline=None):
         if payload["request_id"] == "long":
             assert second_done.wait(LONG), "the second message waited for the first one"
         return _ok(payload)
@@ -69,7 +69,7 @@ def test_two_messages_of_one_chat_run_in_order_and_the_loop_stays_free(monkeypat
     ws = _load_ws(monkeypatch, tmp_path)
     events = []
 
-    def router(payload):
+    def router(payload, _deadline=None):
         events.append(("start", payload["request_id"]))
         time.sleep(0.2)
         events.append(("end", payload["request_id"]))
@@ -95,16 +95,64 @@ def test_two_messages_of_one_chat_run_in_order_and_the_loop_stays_free(monkeypat
 def test_a_failed_request_is_answered_and_does_not_hold_the_next_one(monkeypatch, tmp_path):
     ws = _load_ws(monkeypatch, tmp_path)
 
-    def router(payload):
+    def router(payload, _deadline=None):
         if payload["request_id"] == "bad":
+            time.sleep(0.2)                  # the other one is already waiting for its turn
             raise RuntimeError("router broke")
         return _ok(payload)
 
     monkeypatch.setattr(ws, "call_router", router)
-    socket = FakeSocket(_request("bad"), _request("good"))
-    asyncio.run(ws.handle_connection(socket))
-    assert [(r["request_id"], r["status"]) for r in socket.sent] == [("bad", "failed"), ("good", "success")]
-    assert socket.sent[0]["error_code"] == "bridge_error"
+    bad, good = FakeSocket(_request("bad")), FakeSocket(_request("good"))
+
+    async def scenario():
+        await asyncio.wait_for(asyncio.gather(ws.handle_connection(bad), ws.handle_connection(good)), LONG)
+
+    asyncio.run(scenario())
+    assert (bad.sent[0]["status"], bad.sent[0]["error_code"]) == ("failed", "bridge_error")
+    assert good.sent[0]["status"] == "success"
+
+
+def test_an_n8n_request_waits_for_its_turn_within_its_own_budget(monkeypatch, tmp_path):
+    ws = _load_ws(monkeypatch, tmp_path)
+    monkeypatch.setattr(ws, "n8n_sync_timeout_sec", lambda: 0.3)
+    started = []
+
+    def router(payload, deadline=None):
+        started.append((payload["request_id"], deadline))
+        time.sleep(0.8)
+        return _ok(payload)
+
+    monkeypatch.setattr(ws, "call_router", router)
+    late = dict(_request("late"), channel="n8n")
+
+    async def scenario():
+        first = asyncio.create_task(ws.route(_request("first")))
+        await asyncio.sleep(0.05)
+        begun = time.monotonic()
+        answer = await ws.route(late)
+        waited = time.monotonic() - begun
+        await first
+        return answer, waited
+
+    answer, waited = asyncio.run(scenario())
+    assert answer["error_code"] == "n8n_sync_timeout" and answer["reply_text"] == ws.N8N_SYNC_TIMEOUT_REPLY
+    assert waited < 0.7
+    assert started == [("first", None)], "an expired turn must never start"
+
+
+def test_the_router_gets_only_the_time_left(monkeypatch, tmp_path):
+    ws = _load_ws(monkeypatch, tmp_path)
+    monkeypatch.setattr(ws.subprocess, "Popen", lambda *_a, **_k: pytest.fail("the router started"))
+    answer = ws.call_router(dict(_request("x"), channel="n8n"), time.monotonic() - 1)
+    assert answer["error_code"] == "n8n_sync_timeout"
+
+
+def test_a_turn_belongs_to_the_summary_file_the_router_writes(monkeypatch, tmp_path):
+    ws = _load_ws(monkeypatch, tmp_path)
+    key = lambda session, user="1": ws._turn_key({"session_id": session, "user_id": user})
+    assert key("custom:a_b") == key("custom:a:b"), "both write the same summary"
+    assert key("telegram:1") != key("telegram:2")
+    assert key("", "ana") != key("", "luis"), "without a session each person has their own turn"
 
 
 @pytest.fixture
@@ -124,7 +172,7 @@ def test_a_message_that_could_not_be_processed_is_reported_to_the_chat(telegram,
 
     monkeypatch.setattr(bridge, "request_solar", fail)
     bridge.WebhookHandler.process_telegram_async("k", _request("x"), "456")
-    assert sent == [("456", bridge.TELEGRAM_FAILURE_REPLY)]
+    assert sent == [("456", bridge.FAILURE_REPLY)]
     assert str(error) not in sent[0][1]
 
 
@@ -142,7 +190,31 @@ def test_a_reply_telegram_refuses_is_reported_too(telegram, monkeypatch):
     monkeypatch.setattr(bridge, "request_solar", answer)
     monkeypatch.setattr(bridge, "send_telegram", send)
     bridge.WebhookHandler.process_telegram_async("k", _request("x"), "456")
-    assert sent == [("456", bridge.TELEGRAM_FAILURE_REPLY)]
+    assert sent == [("456", bridge.UNDELIVERED_REPLY)]
+    assert "again" not in sent[0][1], "the request was handled: a retry could repeat its effects"
+
+
+def test_n8n_gets_a_text_to_send_when_the_request_fails(monkeypatch, tmp_path):
+    bridge = _load_bridge(monkeypatch, secret=SECRET, tmp_path=tmp_path)
+    outcomes = [ConnectionError("refused"), {"status": "failed", "reply_text": "", "error": "no provider"},
+                {"status": "success", "reply_text": "never reached"}]
+
+    async def solar(_payload):
+        outcome = outcomes.pop(0)
+        if isinstance(outcome, Exception):
+            raise outcome
+        return outcome
+
+    monkeypatch.setattr(bridge, "request_solar", solar)
+    server, base = _start_server(bridge)
+    try:
+        # The same request id each time: a lost connection may be retried, a router failure is an answer.
+        answers = [_http_json("POST", f"{base}/webhook/n8n", _n8n_body(), _bearer()) for _ in range(3)]
+    finally:
+        server.shutdown()
+    for status, body in answers:
+        assert (status, body["status"], body["reply_text"]) == (200, "failed", bridge.FAILURE_REPLY), body
+    assert len(outcomes) == 1
 
 
 def test_a_failure_that_cannot_be_reported_does_not_escape(telegram, monkeypatch):
@@ -151,11 +223,15 @@ def test_a_failure_that_cannot_be_reported_does_not_escape(telegram, monkeypatch
     async def fail(_payload):
         raise ConnectionError("refused")
 
-    def offline(*_args):
+    tried = []
+
+    def offline(*args):
+        tried.append(args)
         raise OSError("no network")
 
     monkeypatch.setattr(bridge, "request_solar", fail)
     monkeypatch.setattr(bridge, "send_telegram", offline)
     bridge._inflight_updates.add("k")
     bridge.WebhookHandler.process_telegram_async("k", _request("x"), "456")
+    assert tried == [("456", bridge.FAILURE_REPLY)]
     assert "k" not in bridge._inflight_updates and "k" not in bridge._processed_updates
