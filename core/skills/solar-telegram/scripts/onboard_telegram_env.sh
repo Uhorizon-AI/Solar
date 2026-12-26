@@ -13,7 +13,7 @@ What it does:
 - Creates .env if missing.
 - Writes a single compact Telegram block with the *visible* configuration only.
 - Preserves existing Telegram values when already defined.
-- Removes TELEGRAM_BOT_TOKEN from .env: the token is an installation secret and
+- Moves TELEGRAM_BOT_TOKEN from .env to the process store: the token is an installation secret and
   lives in the process store, outside every tree the IDE indexes.
 EOF
 }
@@ -26,6 +26,20 @@ fi
 if [[ ! -f "$ROOT_ENV_FILE" ]]; then
   touch "$ROOT_ENV_FILE"
   echo "Created $ROOT_ENV_FILE"
+fi
+
+# The token or secret leaves .env only through `migrate`, which stores it first
+# and leaves in place anything it could not store.
+SECRETS_LOADER="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../solar-paths/scripts" && pwd)/solar_secrets.sh"
+# shellcheck source=../../solar-paths/scripts/solar_secrets.sh
+source "$SECRETS_LOADER"
+solar_secrets_ensure >/dev/null
+if ! solar_secrets_migrate "$PWD"; then
+  echo "WARN: a secret is still in .env because it could not be moved to the process store (see above)." >&2
+fi
+secret_note="# TELEGRAM_BOT_TOKEN is deliberately absent: installation secret, process store."
+if grep -Eq '^[[:space:]]*(export[[:space:]]+)?TELEGRAM_BOT_TOKEN[[:space:]]*=' "$ROOT_ENV_FILE"; then
+  secret_note=""
 fi
 
 read_key() {
@@ -53,7 +67,6 @@ fi
 
 tmp="$(mktemp)"
 awk '
-  $0 ~ /^TELEGRAM_BOT_TOKEN=/ { next }
   $0 ~ /^# TELEGRAM_BOT_TOKEN is deliberately absent/ { next }
   $0 ~ /^TELEGRAM_CHAT_ID=/ { next }
   $0 ~ /^TELEGRAM_PARSE_MODE=/ { next }
@@ -72,7 +85,7 @@ insert_line="$(awk '
 block_file="$(mktemp)"
 {
   echo "$BLOCK_HEADER"
-  echo "# TELEGRAM_BOT_TOKEN is deliberately absent: installation secret, process store."
+  if [[ -n "$secret_note" ]]; then echo "$secret_note"; fi
   echo "TELEGRAM_CHAT_ID=${chat_id}"
   echo "TELEGRAM_PARSE_MODE=${parse_mode}"
   echo "TELEGRAM_DISABLE_PREVIEW=${disable_preview}"
@@ -94,15 +107,10 @@ else
   fi
   cat "$block_file" >>"$ROOT_ENV_FILE"
 fi
-rm -f "$block_file"
-
-SECRETS_LOADER="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../solar-paths/scripts" && pwd)/solar_secrets.sh"
-# shellcheck source=../../solar-paths/scripts/solar_secrets.sh
-source "$SECRETS_LOADER"
-solar_secrets_ensure >/dev/null
+rm -f "$block_file" "$tmp"
 
 echo ""
-echo "OK: wrote compact Telegram block in .env (no token in it)."
+echo "OK: wrote compact Telegram block in .env."
 echo "Next step: set a real TELEGRAM_CHAT_ID if still REPLACE_ME, and put"
 echo "TELEGRAM_BOT_TOKEN in the process store (0600, never in the workspace):"
 echo "  $(solar_secrets_file)"

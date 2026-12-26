@@ -83,6 +83,7 @@ trap "rm -rf '$TEMP_DIR'" EXIT
 SKILLS_INDEX="$TEMP_DIR/skills.txt"
 AGENTS_INDEX="$TEMP_DIR/agents.txt"
 COMMANDS_INDEX="$TEMP_DIR/commands.txt"
+PUBLISH_INDEX="$TEMP_DIR/publish.txt"
 
 for arg in "$@"; do
   case "$arg" in
@@ -154,54 +155,99 @@ index_has_name() {
   return 1
 }
 
-index_has_toml_name() {
-  local index_file="$1"
-  local wanted="$2"
-  [ -f "$index_file" ] || return 1
-  while IFS='|' read -r indexed_name _; do
-    local toml_name="${indexed_name%.md}.toml"
-    [ "$toml_name" = "$wanted" ] && return 0
-  done < "$index_file"
+# A destination that is a symlink, or whose client folder is one, may be the
+# user's own folder somewhere else: nothing is written or removed there.
+target_is_symlinked() {
+  local path
+  for path in "$(dirname "$1")" "$1"; do
+    if [ -L "$path" ]; then
+      log_warn "$path is a symlink; leaving it untouched"
+      return 0
+    fi
+  done
   return 1
 }
 
-prune_target_dir_to_index() {
-  local index_file="$1"
-  local target_dir="$2"
-  local mode="${3:-direct}" # direct | md-to-toml
+# True when Solar published this entry. The record is `.solar-managed`, one name
+# per line. Versions before the record existed leave none: then a link into a
+# Solar source, a command with our generated header, or a catalog name (those
+# versions rewrote every catalog name on each sync) is Solar's; the rest is not.
+# Args: target_dir name index_name index_file kind(link|copy|toml)
+is_solar_entry() {
+  local target_dir="$1" name="$2" index_name="$3" index_file="$4" kind="$5"
+  local path="$target_dir/$name" link
+  # Solar only publishes links here, so a real file or folder is the user's.
+  if [ "$kind" = "link" ] && [ ! -L "$path" ]; then
+    return 1
+  fi
+  if [ -f "$target_dir/.solar-managed" ]; then
+    grep -Fxq -- "$name" "$target_dir/.solar-managed"
+    return
+  fi
+  if [ "$kind" = "toml" ]; then
+    [ -f "$path" ] && head -n 1 "$path" | grep -q '^# Auto-generated from .* by sync-clients\.sh$'
+    return
+  fi
+  index_has_name "$index_file" "$index_name" && return 0
+  [ "$kind" = "link" ] || return 1
+  link="$(readlink "$path")"
+  [[ "$link" == /* ]] || link="$target_dir/$link"
+  link_is_solar_source "$link" "$(basename "$target_dir")"
+}
 
-  [ -d "$target_dir" ] || return 0
+# Remove what Solar published and is no longer in the index, then record what this
+# sync will publish. Writes that list (same format as the index) to $PUBLISH_INDEX.
+# Args: index_file target_dir kind(link|copy|toml)
+prepare_target() {
+  local index_file="$1" target_dir="$2" kind="$3"
+  local managed="$target_dir/.solar-managed"
+  local item name index_name source record removed=0 kept=0
 
-  local removed=0
+  ensure_dir "$target_dir"
+  : > "$PUBLISH_INDEX"
+
   shopt -s nullglob dotglob
-  for item in "$target_dir"/*; do
-    # Include dangling symlinks: [ -e ] is false when the target was removed
-    # (e.g. planet deleted) but the IDE entry remains under .claude/.cursor/.codex.
-    [ -e "$item" ] || [ -L "$item" ] || continue
-    local name
+  local items=("$target_dir"/*)
+  shopt -u dotglob nullglob
+  # Dangling symlinks (a deleted planet) are in the glob too.
+  for item in ${items[@]+"${items[@]}"}; do
     name="$(basename "$item")"
-
-    local should_keep=false
-    if [ "$mode" = "md-to-toml" ]; then
-      if index_has_toml_name "$index_file" "$name"; then
-        should_keep=true
-      fi
-    else
-      if index_has_name "$index_file" "$name"; then
-        should_keep=true
-      fi
-    fi
-
-    if [ "$should_keep" = false ]; then
+    [ "$name" = ".solar-managed" ] && continue
+    index_name="$name"
+    [ "$kind" = "toml" ] && index_name="${name%.toml}.md"
+    index_has_name "$index_file" "$index_name" && continue
+    if is_solar_entry "$target_dir" "$name" "$index_name" "$index_file" "$kind"; then
       rm -rf "$item"
       removed=$((removed + 1))
+    else
+      kept=$((kept + 1))
     fi
   done
-  shopt -u dotglob nullglob
-
   if [ "$removed" -gt 0 ]; then
     log_ok "Pruned $removed stale entries from $target_dir"
   fi
+  # Once, when the record is created: an older version may have left some of them.
+  if [ "$kept" -gt 0 ] && [ ! -f "$managed" ]; then
+    log_warn "$target_dir: $kept entries not published by Solar; left unchanged."
+  fi
+
+  record="$(mktemp "$target_dir/.solar-managed.XXXXXX")"
+  if [ -f "$index_file" ]; then
+    while IFS='|' read -r index_name source; do
+      name="$index_name"
+      [ "$kind" = "toml" ] && name="${index_name%.md}.toml"
+      if [ -e "$target_dir/$name" ] || [ -L "$target_dir/$name" ]; then
+        if ! is_solar_entry "$target_dir" "$name" "$index_name" "$index_file" "$kind"; then
+          log_warn "$target_dir already has '$name', not published by Solar; left unchanged."
+          continue
+        fi
+      fi
+      printf '%s|%s\n' "$index_name" "$source" >> "$PUBLISH_INDEX"
+      printf '%s\n' "$name" >> "$record"
+    done < "$index_file"
+  fi
+  # Recorded before publishing: an interrupted sync can then repair its own entries.
+  mv "$record" "$managed"
 }
 
 clean_symlinks_from_prefix() {
@@ -362,21 +408,15 @@ sync_resources_as_symlink() {
   local label="$3"
   local branch="${4:-mid}"
 
-  ensure_dir "$target_dir"
-
-  # Strict mirror for managed folders: remove everything not in current index.
-  prune_target_dir_to_index "$index_file" "$target_dir" "direct"
-
-  [ -f "$index_file" ] || return 0
+  target_is_symlinked "$target_dir" && return 0
+  prepare_target "$index_file" "$target_dir" link
 
   local count=0
   while IFS='|' read -r name source; do
-    # Robustness: Remove the destination path if it exists, regardless of type.
-    # This prevents 'ln' from failing if a directory exists where a symlink should be.
     rm -rf "$target_dir/$name"
     ln -s "$source" "$target_dir/$name"
     count=$((count + 1))
-  done < "$index_file"
+  done < "$PUBLISH_INDEX"
   if [ "$branch" = "end" ]; then
     log_tree_end "$label" "${GREEN}✓${NC} $count (link)"
   else
@@ -391,22 +431,20 @@ sync_resources_as_copy() {
   local label="$4"
   local branch="${5:-mid}"
 
-  ensure_dir "$target_dir"
-  # Strict mirror for managed folders: remove everything not in current index.
-  prune_target_dir_to_index "$index_file" "$target_dir" "direct"
-
-  [ -f "$index_file" ] || return 0
+  target_is_symlinked "$target_dir" && return 0
+  prepare_target "$index_file" "$target_dir" copy
 
   local count=0
   while IFS='|' read -r name source; do
+    # Removed first: a plain `cp` would write through a symlink.
+    rm -rf "$target_dir/$name"
     if [ "$is_dir" = "true" ]; then
-      rm -rf "$target_dir/$name"
       cp -R "$source" "$target_dir/$name"
     else
       cp "$source" "$target_dir/$name"
     fi
     count=$((count + 1))
-  done < "$index_file"
+  done < "$PUBLISH_INDEX"
   if [ "$branch" = "end" ]; then
     log_tree_end "$label" "${GREEN}✓${NC} $count (copy)"
   else
@@ -414,14 +452,15 @@ sync_resources_as_copy() {
   fi
 }
 
-# 0 when the symlink target is a Solar skill source this sync may remove.
+# 0 when the symlink target is a Solar source of this kind (skills, agents or
+# commands) that this sync may remove.
 # Dangling links are matched on the path text; live links also on realpath.
-codex_link_is_solar_source() {
-  local target="$1"
-  python3 - "$target" "$(solar_core_dir)/skills" "$ROOT_DIR" <<'PY'
+link_is_solar_source() {
+  local target="$1" kind="$2"
+  python3 - "$target" "$(solar_core_dir)/$kind" "$ROOT_DIR" "$kind" <<'PY'
 import os, sys
 
-target, core_skills, root = sys.argv[1:]
+target, core_source, root, kind = sys.argv[1:]
 
 def forms(path):
     path = os.path.normpath(path)
@@ -446,8 +485,8 @@ def within(path, parent):
 
 target_forms = forms(target)
 roots = []
-roots.extend(forms(core_skills))
-roots.extend(forms(os.path.join(root, ".solar", "bundle", "core", "skills")))
+roots.extend(forms(core_source))
+roots.extend(forms(os.path.join(root, ".solar", "bundle", "core", kind)))
 for form in target_forms:
     for parent in roots:
         if within(form, parent):
@@ -459,7 +498,7 @@ for form in target_forms:
             continue
         rel = form[len(planets) + 1:]
         parts = rel.split(os.sep)
-        if "skills" in parts and parts.index("skills") >= 1:
+        if kind in parts and parts.index(kind) >= 1:
             sys.exit(0)
 sys.exit(1)
 PY
@@ -512,7 +551,7 @@ prune_workspace_codex_solar_links() {
       raw="$(dirname "$item")/$raw"
     fi
     target="$(python3 -c 'import os,sys; print(os.path.normpath(sys.argv[1]))' "$raw")"
-    if codex_link_is_solar_source "$target"; then
+    if link_is_solar_source "$target" skills; then
       rm "$item"
       removed=$((removed + 1))
     fi
@@ -596,12 +635,8 @@ sync_gemini_commands() {
   local label="$3"
   local branch="${4:-mid}"
 
-  ensure_dir "$target_dir"
-
-  # Strict mirror for managed folders: keep only expected .toml command files.
-  prune_target_dir_to_index "$index_file" "$target_dir" "md-to-toml"
-
-  [ -f "$index_file" ] || return 0
+  target_is_symlinked "$target_dir" && return 0
+  prepare_target "$index_file" "$target_dir" toml
 
   local count=0
   while IFS='|' read -r name source; do
@@ -614,7 +649,8 @@ sync_gemini_commands() {
     local prompt
     prompt=$(tail -n +2 "$source")
 
-    # Create the .toml file from the .md source
+    # Create the .toml file from the .md source (removed first: `>` follows a symlink)
+    rm -rf "$target_dir/$toml_name"
     cat > "$target_dir/$toml_name" <<EOF
 # Auto-generated from $source by sync-clients.sh
 description = "$description"
@@ -623,7 +659,7 @@ $prompt
 """
 EOF
     count=$((count + 1))
-  done < "$index_file"
+  done < "$PUBLISH_INDEX"
   if [ "$branch" = "end" ]; then
     log_tree_end "$label" "${GREEN}✓${NC} $count (toml)"
   else
@@ -633,6 +669,10 @@ EOF
 
 sync_gemini() {
   log_section "🔄 Gemini (.gemini)"
+  if [ -L "$GEMINI_DIR" ]; then
+    log_warn "$GEMINI_DIR is a symlink; leaving it untouched"
+    return 0
+  fi
   ensure_dir "$GEMINI_DIR"
 
   if [ ! -f "$GEMINI_SETTINGS" ]; then
@@ -663,7 +703,8 @@ sync_vscode() {
   local vscode_dir="$ROOT_DIR/.vscode"
   local vscode_settings="$vscode_dir/settings.json"
 
-  if ! python3 -c "
+  local rc=0
+  python3 -c "
 import json
 import os
 import glob
@@ -692,11 +733,16 @@ if os.path.isdir(planets_dir):
 discovered_repos = sorted(discovered_repos)
 
 if os.path.exists(vscode_settings):
+    # VS Code accepts comments and trailing commas; json does not. Rewriting such
+    # a file would lose the user's settings, so it is left alone (exit 3).
     try:
         with open(vscode_settings, 'r', encoding='utf-8') as f:
-            data = json.load(f)
-    except Exception:
-        data = {}
+            text = f.read()
+        data = json.loads(text) if text.strip() else {}
+    except (OSError, ValueError):
+        sys.exit(3)
+    if not isinstance(data, dict):
+        sys.exit(3)
 else:
     data = {}
 
@@ -750,7 +796,12 @@ os.makedirs(os.path.dirname(vscode_settings), exist_ok=True)
 with open(vscode_settings, 'w', encoding='utf-8') as f:
     json.dump(data, f, indent=2)
     f.write('\n')
-" "$ROOT_DIR" "$vscode_settings" "$PLANETS_DIR"; then
+" "$ROOT_DIR" "$vscode_settings" "$PLANETS_DIR" || rc=$?
+  if [ "$rc" -eq 3 ]; then
+    log_warn "$vscode_settings is not plain JSON (comments or trailing commas?); left unchanged, Solar's workspace settings were not added"
+    echo
+    return 0
+  elif [ "$rc" -ne 0 ]; then
     log_tree_mid "⚙️  Settings" "${RED}✗${NC} Failed to update $vscode_settings"
     return 1
   fi
@@ -832,6 +883,7 @@ sync_antigravity_skills() {
   local managed="$target_dir/.solar-managed"
   local name source removed count published
 
+  target_is_symlinked "$target_dir" && return 0
   ensure_dir "$target_dir"
   removed=0
   if [ -f "$managed" ]; then

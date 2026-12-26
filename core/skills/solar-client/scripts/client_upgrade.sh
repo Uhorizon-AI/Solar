@@ -21,8 +21,9 @@ Usage:
 
 Upgrades to the Solar Client model (solar-client-v1.2):
   - Reports SOLAR_WORKSPACE, SOLAR_ROOT, layout, install git tag
-  - Workspace: removes obsolete .solar/core/ and orphan .solar/.env; writes .solar/settings.json
+  - Workspace: removes obsolete .solar/core/, renames orphan .solar/.env to a backup; writes .solar/settings.json
   - Install hygiene: removes IDE/agent artifacts under SOLAR_ROOT when distinct from workspace
+    (never sun/ or .env)
   - Optional --restructure: mv full framework repo -> solar/ (then run client init + sync yourself)
 
 Options:
@@ -95,7 +96,7 @@ if [[ "$RESTRUCTURE" == true ]]; then
 fi
 
 [[ -d "$SOLAR_WORKSPACE/.solar/core" ]] && actions+=("remove .solar/core/")
-[[ -f "$SOLAR_WORKSPACE/.solar/.env" ]] && actions+=("remove orphan .solar/.env")
+[[ -f "$SOLAR_WORKSPACE/.solar/.env" ]] && actions+=("rename orphan .solar/.env to .solar/.env.bak.<timestamp>")
 actions+=("write .solar/settings.json ($SOLAR_CLIENT_LAYOUT_CURRENT)")
 [[ "$REPAIR_GOVERNANCE" == true ]] && actions+=("repair governance (AGENTS.md + IDE symlinks)")
 
@@ -120,8 +121,9 @@ if [[ -d "$SOLAR_WORKSPACE/.solar/core" ]]; then
   echo "OK: removed obsolete .solar/core/"
 fi
 if [[ -f "$SOLAR_WORKSPACE/.solar/.env" ]]; then
-  rm -f "$SOLAR_WORKSPACE/.solar/.env"
-  echo "OK: removed orphan .solar/.env"
+  _env_backup="$SOLAR_WORKSPACE/.solar/.env.bak.$(date +%Y%m%d%H%M%S)"
+  mv "$SOLAR_WORKSPACE/.solar/.env" "$_env_backup"
+  echo "OK: moved orphan .solar/.env to $_env_backup"
 fi
 
 solar_client_write_settings_v12 "$SOLAR_WORKSPACE" "$INSTALL_ROOT" preserve_synced=1
