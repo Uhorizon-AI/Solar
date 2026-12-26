@@ -25,7 +25,7 @@ for arg in "$@"; do
       echo "  (default)  End orphaned MCP helpers above the threshold; exit 0 if Chrome answers on the debug port, else 1 without launching." >&2
       echo "  --start    Launch Chrome (if needed) until the debug port is ready." >&2
       echo "  --stop     Stop Chrome bound to SOLAR_BROWSER_PROFILE_DIR + debug port. From an agent, only if an agent opened it." >&2
-      echo "  --force    With --stop, force shutdown even if active chrome-devtools-mcp processes are detected." >&2
+      echo "  --force    With --stop, force shutdown even if active chrome-devtools-mcp processes are detected or the user opened the browser." >&2
       exit 0
       ;;
     *)
@@ -230,18 +230,28 @@ run_by_person() {
 # Holds the pid of the Chrome an agent opened. Without it, or with another pid, a person did.
 AGENT_BROWSER_FILE="$BROWSER_PROFILE_DIR/.solar-opened-by-agent"
 
-opened_by_person() {
-  local pids
-  pids="$(list_daemon_pids 2>/dev/null)" || return 1
-  [[ -n "$pids" ]] || return 1
-  ! grep -qxF -- "$(cat "$AGENT_BROWSER_FILE" 2>/dev/null || echo none)" <<<"$pids"
+agent_browser_pid() {
+  local pid
+  pid="$(cat "$AGENT_BROWSER_FILE" 2>/dev/null)" || return 0
+  if [[ "$pid" =~ ^[0-9]+$ ]]; then echo "$pid"; fi
 }
 
+opened_by_person() {
+  local pids mark
+  pids="$(list_daemon_pids 2>/dev/null)" || return 1
+  [[ -n "$pids" ]] || return 1
+  mark="$(agent_browser_pid)"
+  [[ -z "$mark" ]] || ! grep -qxF -- "$mark" <<<"$pids"
+}
+
+# With "agent", only the Chrome an agent opened: the user may open another one meanwhile.
 kill_stale_daemons() {
-  local pid
+  local pid only=""
+  [[ "${1:-}" != "agent" ]] || only="$(agent_browser_pid)"
   local found=0
   while IFS= read -r pid; do
     [[ -n "$pid" ]] || continue
+    [[ "${1:-}" != "agent" || "$pid" == "$only" ]] || continue
     found=1
     kill "$pid" 2>/dev/null || true
   done < <(list_daemon_pids)
@@ -271,7 +281,11 @@ if [[ "$WANT_STOP" == "true" ]]; then
     exit 1
   fi
   cleanup_excess_browser_mcp_processes
-  kill_stale_daemons
+  if [[ "$WANT_FORCE" == "true" ]] || run_by_person; then
+    kill_stale_daemons
+  else
+    kill_stale_daemons agent
+  fi
   if [[ "$WANT_FORCE" == "true" ]]; then
     echo "✅ Solar browser force-stopped (port ${BROWSER_PORT}, profile ${BROWSER_PROFILE_DIR})."
   else
@@ -297,6 +311,12 @@ if [[ "$WANT_START" != "true" ]]; then
   exit 1
 fi
 
+if ! run_by_person && opened_by_person; then
+  echo "❌ The browser the user opened does not answer at $(browser_debug_url); it was left as it is." >&2
+  echo "   Try again in a moment, or ask the user to close it." >&2
+  exit 1
+fi
+
 mkdir -p "$BROWSER_PROFILE_DIR"
 mkdir -p "$(dirname "$BROWSER_LOG_PATH")"
 
@@ -319,7 +339,7 @@ nohup "$BROWSER_BINARY" \
   --disable-sync \
   --new-window \
   about:blank >>"$BROWSER_LOG_PATH" 2>&1 &
-if run_by_person; then
+if [[ -t 0 || -t 1 ]]; then                # a person, also with the output redirected
   rm -f "$AGENT_BROWSER_FILE"
 else
   echo "$!" >"$AGENT_BROWSER_FILE" || true

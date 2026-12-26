@@ -283,6 +283,29 @@ result "and it is not an error" test "$code" = 0
 echo 899 >"$MARK"
 run --stop
 result "nor when the mark is of a browser that is gone" stays
+printf '900\nother\n' >"$MARK"
+run --stop
+result "nor when the mark is damaged" stays
+rm "$MARK"
+run --start; code=$?
+result "an agent does not replace the user's browser when it does not answer" stays
+result "and says so" test "$code" = 1
+echo 900 >"$MARK"
+(   # the agent's browser closes and the user opens another between two looks at the processes
+  export LOOKS="$TMP/looks"; : >"$LOOKS"
+  eval "listed_$(declare -f ps)"
+  ps() {
+    if [[ "$*" == "-axo pid=,command=" ]]; then
+      echo x >>"$LOOKS"
+      if [[ "$(wc -l <"$LOOKS")" -gt 1 ]]; then listed_ps "$@" | sed 's/^900 /901 /'; return; fi
+    fi
+    listed_ps "$@"
+  }
+  export -f ps listed_ps
+  run --stop
+)
+result "nor one the user opens while the agent's is being closed" test ! -s "$KILLED"
+rm "$MARK"
 run --stop --force
 result "--force closes it" closed
 run_person --stop
@@ -305,6 +328,19 @@ run_person --start
 result "the user takes it over with --start" test ! -e "$MARK"
 run --start
 result "an agent does not take over the user's" test ! -e "$MARK"
+rm "$FAKE_PID" "$MARK" 2>/dev/null
+run --start
+run --start
+result "a second --start of an agent keeps the mark" cmp -s "$MARK" "$FAKE_PID"
+rm "$FAKE_PID"
+python3 - "$SCRIPT" "$TMP" <<'P'
+import os, pty, subprocess, sys
+env = {**os.environ, "SOLAR_WORKSPACE": sys.argv[2] + "/ws", "SOLAR_BROWSER_SKIP_DOTENV": "1"}
+env.pop("SOLAR_ROOT", None)
+_, terminal = pty.openpty()
+subprocess.run(["bash", sys.argv[1], "--start"], stdin=terminal, stdout=subprocess.DEVNULL, env=env)
+P
+result "nor one opened by the user with its output redirected" test ! -e "$MARK"
 rm "$FAKE_PID"; echo 1 >"$MARK"
 run_person --start
 result "a browser opened by the user has no mark" test ! -e "$MARK"
