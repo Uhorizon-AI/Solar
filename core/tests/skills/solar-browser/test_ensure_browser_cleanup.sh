@@ -11,6 +11,14 @@ mkdir -p "$TMP/ws/sun" "$TMP/ws/planets" "$TMP/ws/.solar"
 echo '{}' >"$TMP/ws/.solar/settings.json"
 
 cd "$TMP/ws"
+# Set before anything runs: no case may ever launch the real browser of this machine.
+cat >"$TMP/chrome" <<'S'
+#!/bin/sh
+echo $$ >"$FAKE_PID"
+S
+chmod +x "$TMP/chrome"
+export SOLAR_BROWSER_BINARY="$TMP/chrome" FAKE_PID="$TMP/fake-pid"
+export SOLAR_BROWSER_LOG_PATH="$TMP/log" SOLAR_BROWSER_START_TIMEOUT_SECS=1
 export PS_TABLE="$TMP/ps" KILLED="$TMP/killed"
 ps() {   # the columns the script asked for, out of: pid ppid etime command
   [[ -z "${PS_DENIED:-}" ]] || return 1
@@ -317,12 +325,7 @@ run_person --stop
 result "the user closes it from a terminal" closed
 
 # A Chrome that answers on the debug port once it is launched.
-cat >"$TMP/chrome" <<'S'
-#!/bin/sh
-echo $$ >"$FAKE_PID"
-S
-chmod +x "$TMP/chrome"
-export SOLAR_BROWSER_BINARY="$TMP/chrome" FAKE_PID="$TMP/fake-pid" SOLAR_BROWSER_LOG_PATH="$TMP/log"
+rm -f "$FAKE_PID"
 curl() { [ -s "$FAKE_PID" ]; }
 export -f curl
 printf '1 0 09-00:00:00 /sbin/launchd\n' >"$PS_TABLE"
@@ -353,7 +356,7 @@ rm "$FAKE_PID"; echo 1 >"$MARK"
 run_person --start
 result "a browser opened by the user has no mark" test ! -e "$MARK"
 unset -f curl
-unset SOLAR_BROWSER_PROFILE_DIR SOLAR_BROWSER_BINARY
+unset SOLAR_BROWSER_PROFILE_DIR
 curl() { return 1; }
 export -f curl
 
