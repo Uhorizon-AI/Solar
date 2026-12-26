@@ -174,12 +174,17 @@ T
 grep -q "ps failed" "$TMP/out" && PASS=$((PASS + 1)) || { FAIL=$((FAIL + 1)); echo "FAIL it does not say why"; }
 unset PS_DENIED
 
+# The Chrome of these cases was opened by an agent, unless the case says otherwise.
+export SOLAR_BROWSER_PROFILE_DIR="$TMP/profile"
+MARK="$SOLAR_BROWSER_PROFILE_DIR/.solar-opened-by-agent"
+mkdir -p "$SOLAR_BROWSER_PROFILE_DIR"
+echo 900 >"$MARK"
 STOP_ARGS=(--stop)
 stop() {   # name, expected exit code, process table on stdin (SELF is the pid of the script)
   cat >"$PS_TABLE"
-  echo "900 1 02:00:00 chrome --remote-debugging-port=9222 --user-data-dir=/tmp/com.solar.browser-profile" >>"$PS_TABLE"
+  echo "900 1 02:00:00 chrome --remote-debugging-port=9222 --user-data-dir=$SOLAR_BROWSER_PROFILE_DIR" >>"$PS_TABLE"
   : >"$KILLED"
-  env -u SOLAR_ROOT -u SOLAR_BROWSER_DEBUG_PORT -u SOLAR_BROWSER_PROFILE_DIR \
+  env -u SOLAR_ROOT -u SOLAR_BROWSER_DEBUG_PORT \
     SOLAR_WORKSPACE="$TMP/ws" SOLAR_BROWSER_SKIP_DOTENV=1 \
     bash "$SCRIPT" "${STOP_ARGS[@]}" >"$TMP/out" 2>&1
   local code=$? closed=1
@@ -251,6 +256,62 @@ stop "the browser is kept when nobody can tell who uses it" 1 <<<""
 STOP_ARGS=(--stop --force)
 stop "a forced stop that cannot find the browser does not say it stopped it" 1 <<<""
 unset PS_DENIED
+
+result() {   # name, then a command that must succeed
+  if "${@:2}"; then PASS=$((PASS + 1)); echo "ok   $1"; else FAIL=$((FAIL + 1)); echo "FAIL $1"; sed 's/^/     /' "$TMP/out"; fi
+}
+run() {   # the script as an agent runs it
+  : >"$KILLED"
+  env -u SOLAR_ROOT -u SOLAR_BROWSER_DEBUG_PORT SOLAR_WORKSPACE="$TMP/ws" SOLAR_BROWSER_SKIP_DOTENV=1 \
+    bash "$SCRIPT" "$@" </dev/null >"$TMP/out" 2>&1
+}
+run_person() {   # and as a person does, in a terminal
+  : >"$KILLED"
+  env -u SOLAR_ROOT -u SOLAR_BROWSER_DEBUG_PORT SOLAR_WORKSPACE="$TMP/ws" SOLAR_BROWSER_SKIP_DOTENV=1 \
+    python3 -c 'import os, pty, sys; sys.exit(os.waitstatus_to_exitcode(pty.spawn(sys.argv[1:])))' \
+    bash "$SCRIPT" "$@" </dev/null >"$TMP/out" 2>&1
+}
+closed() { grep -qx 900 "$KILLED"; }
+stays() { ! closed; }
+chrome="900 1 02:00:00 chrome --remote-debugging-port=9222 --user-data-dir=$SOLAR_BROWSER_PROFILE_DIR"
+printf '1 0 09-00:00:00 /sbin/launchd\n%s\n' "$chrome" >"$PS_TABLE"
+
+rm "$MARK"
+run --stop; code=$?
+result "an agent does not close the browser the user opened" stays
+result "and it is not an error" test "$code" = 0
+echo 899 >"$MARK"
+run --stop
+result "nor when the mark is of a browser that is gone" stays
+run --stop --force
+result "--force closes it" closed
+run_person --stop
+result "the user closes it from a terminal" closed
+
+# A Chrome that answers on the debug port once it is launched.
+cat >"$TMP/chrome" <<'S'
+#!/bin/sh
+echo $$ >"$FAKE_PID"
+S
+chmod +x "$TMP/chrome"
+export SOLAR_BROWSER_BINARY="$TMP/chrome" FAKE_PID="$TMP/fake-pid" SOLAR_BROWSER_LOG_PATH="$TMP/log"
+curl() { [ -s "$FAKE_PID" ]; }
+export -f curl
+printf '1 0 09-00:00:00 /sbin/launchd\n' >"$PS_TABLE"
+rm -f "$MARK"
+run --start
+result "a browser opened by an agent is marked with its pid" cmp -s "$MARK" "$FAKE_PID"
+run_person --start
+result "the user takes it over with --start" test ! -e "$MARK"
+run --start
+result "an agent does not take over the user's" test ! -e "$MARK"
+rm "$FAKE_PID"; echo 1 >"$MARK"
+run_person --start
+result "a browser opened by the user has no mark" test ! -e "$MARK"
+unset -f curl
+unset SOLAR_BROWSER_PROFILE_DIR SOLAR_BROWSER_BINARY
+curl() { return 1; }
+export -f curl
 
 utf8="$(locale -a 2>/dev/null | grep -iE '^(en_US|C)\.utf-?8$' | head -1)"
 export LC_ALL="${utf8:-C}"

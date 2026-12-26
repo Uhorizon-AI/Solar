@@ -98,6 +98,7 @@ Operator runs ensure_browser.sh --start  →  Chrome up with remote debugging (o
 ensure_browser.sh (no flag)  →  never opens Chrome; exits 0 if port healthy, else 1 with a hint
 IDE / CLI starts MCP (npx … --browserUrl)  →  attaches only; does not own Chrome lifecycle
 Operator or agent runs ensure_browser.sh --stop  →  exits only when no other active MCP clients are detected (safe default allows current session)
+Agent runs ensure_browser.sh --stop on a browser the user opened  →  it stays open, exit 0 (the user's: started from a terminal, or not by this script)
 Operator or agent runs ensure_browser.sh --stop --force  →  forced teardown for this profile+port
 Operator closes Chrome manually  →  same outcome; MCP reconnects fail until --start again
 ```

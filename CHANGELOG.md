@@ -16,6 +16,7 @@ The format is based on Keep a Changelog.
 - tasks (#233): a run is no longer stopped because its cancellation could not be checked, nor because the machine slept: after a clock jump, or when a new supervisor adopts it, each lease gets one heartbeat before it can expire
 - browser (#235): `ensure_browser.sh` only ends `chrome-devtools-mcp` helpers whose client is gone. Before, above the threshold it ended the oldest ones, so parallel sessions lost their browser connection
 - browser (#244): `ensure_browser.sh --stop` counts sessions, not processes: it stops when the only one open is the caller's, and refuses for any other. If the processes cannot be listed it says so and keeps the browser
+- browser (#244): `ensure_browser.sh --stop` run by an agent closes only a browser that an agent opened; the one the user opened stays open. From a terminal, or with `--force`, it closes either
 
 ## [0.67.2] - 2026-12-25
 
