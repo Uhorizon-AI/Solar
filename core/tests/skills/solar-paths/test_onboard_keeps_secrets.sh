@@ -64,9 +64,12 @@ check() {
   mv "$ws/.env" "$TMP/$name-real.env"
   ln -s "$TMP/$name-real.env" "$ws/.env"
   printf 'LINKED=1\n' >"$TMP/$name-real.env"
+  chmod 640 "$TMP/$name-real.env"
   run >/dev/null
   assert_ok "$name: keeps a linked .env linked" test -L "$ws/.env"
   assert_ok "$name: writes the file behind the link" grep -q "^$visible=" "$TMP/$name-real.env"
+  assert_ok "$name: with the permissions it had" \
+    test "$(python3 -c 'import os, sys; print(oct(os.stat(sys.argv[1]).st_mode)[-3:])' "$TMP/$name-real.env")" = 640
   rm "$ws/.env"
 
   # A store that cannot be created: a file sits where its folder should be.

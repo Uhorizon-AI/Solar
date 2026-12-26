@@ -86,6 +86,14 @@ assert_ok "upgrade keeps its personal files aside" grep -qx personal \
   "$(echo "$INSTALL"/.ide-folders.pre-upgrade.*/.claude/skills/mine/SKILL.md)"
 assert_ok "upgrade removes a folder with only links" test ! -e "$INSTALL/.gemini"
 assert_ok "and does not keep it" bash -c '! ls -d "$1"/.ide-folders.pre-upgrade.*/.gemini 2>/dev/null' _ "$INSTALL"
+mkdir -p "$INSTALL/.codex"
+find() { return 1; }
+assert_ok "a folder that cannot be read is not taken for empty" solar_client_has_own_files "$INSTALL/.codex"
+unset -f find
+assert_fail "an empty folder holds nothing" solar_client_has_own_files "$INSTALL/.codex"
+ln -s "$TMP/my-notes" "$INSTALL/.codex/notes"
+assert_ok "a personal link counts as the user's" solar_client_has_own_files "$INSTALL/.codex"
+rm -r "$INSTALL/.codex"
 assert_ok "upgrade keeps sun/ in the install" grep -qx memory "$INSTALL/sun/MEMORY.md"
 assert_ok "upgrade keeps .env in the install" grep -qx 'KEY=install' "$INSTALL/.env"
 assert_ok "upgrade keeps an orphan .solar/.env" grep -qx 'KEY=orphan' "$WS/.solar/.env"

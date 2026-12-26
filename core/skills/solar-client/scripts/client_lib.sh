@@ -698,10 +698,14 @@ solar_client_list_install_artifacts() {
   done < <(solar_client_install_prune_denylist)
 }
 
-# True unless a folder holds only links and Solar's own record. Caches never count.
+# True unless a folder holds only links into a core or planet and Solar's record. Caches never count.
 solar_client_has_own_files() {
   case "${1##*/}" in .pytest_cache|.DS_Store) return 1 ;; esac
-  [[ -n "$(find "$1/" -type f ! -name .solar-managed ! -name .DS_Store 2>/dev/null | head -n 1)" ]]
+  local found
+  # A folder that cannot be read whole may hold them: it is never the one to delete.
+  found="$(find "$1/" \( -type f ! -name .solar-managed ! -name .DS_Store \) -print \
+    -o -type l ! -lname '*/core/*' ! -lname '*/planets/*' -print 2>/dev/null)" || return 0
+  [[ -n "$found" ]]
 }
 
 solar_client_prune_install_root() {

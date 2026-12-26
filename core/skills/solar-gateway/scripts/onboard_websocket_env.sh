@@ -198,8 +198,10 @@ mv "$tmp" "$WORK_ENV_FILE"
 if cmp -s "$WORK_ENV_FILE" "$ROOT_ENV_FILE"; then
   echo "OK: solar-gateway block already up to date in .env."
 else
-  mv "$WORK_ENV_FILE" "$ROOT_ENV_FILE"
-  WORK_ENV_FILE=""
+  tmp="$(mktemp "$ROOT_ENV_FILE.XXXXXX")"
+  cp -p "$ROOT_ENV_FILE" "$tmp"          # its permissions
+  cat "$WORK_ENV_FILE" >"$tmp"
+  mv "$tmp" "$ROOT_ENV_FILE"
   echo "OK: wrote compact solar-gateway block in .env."
 fi
 

@@ -186,19 +186,21 @@ is_solar_entry() {
   if [ "$kind" = "link" ] && [ ! -L "$path" ]; then
     return 1
   fi
-  # A broken link into a core or planet that moved: it holds nothing, whoever recorded it.
+  if [ -f "$target_dir/.solar-managed" ]; then
+    grep -Fxq -- "$name" "$target_dir/.solar-managed"
+    return
+  fi
+  # A broken link into a core or planet that moved, left by a version without the record.
   if [ "$kind" = "link" ] && [ ! -e "$path" ]; then
     link="$(readlink "$path")"
     local folder
     folder="$(basename "$target_dir")"
     case "$link" in */core/"$folder/$name") return 0 ;; esac
     if [[ "$name" == *:* ]]; then
-      case "$link" in */planets/"${name%%:*}"/*"$folder/${name#*:}") return 0 ;; esac
+      case "$link" in
+        */planets/"${name%%:*}"/"$folder/${name#*:}"|*/planets/"${name%%:*}"/*/"$folder/${name#*:}") return 0 ;;
+      esac
     fi
-  fi
-  if [ -f "$target_dir/.solar-managed" ]; then
-    grep -Fxq -- "$name" "$target_dir/.solar-managed"
-    return
   fi
   if [ "$kind" = "toml" ]; then
     [ -f "$path" ] && head -n 1 "$path" | grep -q '^# Auto-generated from .* by sync-clients\.sh$'
@@ -218,7 +220,7 @@ prepare_target() {
   local index_file="$1" target_dir="$2" kind="$3"
   local managed="$target_dir/.solar-managed"
   local item name index_name source record removed=0 kept=0 saved=0
-  local saved_dir="$(dirname "$target_dir")/.replaced-by-solar/$(date +%Y%m%d%H%M%S)/$(basename "$target_dir")"
+  local saved_dir=""
 
   ensure_dir "$target_dir"
   : > "$PUBLISH_INDEX"
@@ -234,6 +236,9 @@ prepare_target() {
     [ "$kind" = "toml" ] && index_name="${name%.toml}.md"
     index_has_name "$index_file" "$index_name" && continue
     if is_solar_entry "$target_dir" "$name" "$index_name" "$index_file" "$kind"; then
+      if [ ! -f "$managed" ] && [ -L "$item" ] && [ ! -e "$item" ]; then
+        log_kept "removed the broken link $item -> $(readlink "$item")"
+      fi
       rm -rf "$item"
       removed=$((removed + 1))
     else
@@ -261,7 +266,12 @@ prepare_target() {
         # Without a record, a copy that differs may be an older one of ours or the user's own.
         if [ "$kind" = "copy" ] && [ ! -f "$managed" ] && [ ! -L "$target_dir/$name" ] \
           && ! diff -rq "$source" "$target_dir/$name" >/dev/null 2>&1; then
-          mkdir -p "$saved_dir"
+          if [ -z "$saved_dir" ]; then
+            # A folder of its own: two syncs at once never write over what the other kept.
+            ensure_dir "$(dirname "$target_dir")/.replaced-by-solar"
+            saved_dir="$(mktemp -d "$(dirname "$target_dir")/.replaced-by-solar/$(date +%Y%m%d%H%M%S).XXXXXX")/$(basename "$target_dir")"
+            mkdir "$saved_dir"
+          fi
           mv "$target_dir/$name" "$saved_dir/$name"
           saved=$((saved + 1))
         fi

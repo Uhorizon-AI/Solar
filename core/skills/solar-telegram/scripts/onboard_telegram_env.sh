@@ -100,6 +100,8 @@ block_file="$(mktemp)"
 
 # Built whole next to .env, then renamed over it: a failure halfway leaves .env as it was.
 new_env="$(mktemp "$ROOT_ENV_FILE.XXXXXX")"
+cp -p "$ROOT_ENV_FILE" "$new_env"        # its permissions
+: >"$new_env"
 if [[ -n "$insert_line" ]]; then
   if (( insert_line > 1 )); then
     sed -n "1,$((insert_line - 1))p" "$tmp" >>"$new_env"
