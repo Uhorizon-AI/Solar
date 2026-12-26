@@ -9,6 +9,11 @@ if [[ ! -f "$ROOT_ENV_FILE" ]]; then
   echo "Created $ROOT_ENV_FILE"
 fi
 
+if [[ -L "$ROOT_ENV_FILE" ]]; then
+  # The file behind the link is the one to rewrite: replacing the link would split them.
+  ROOT_ENV_FILE="$(python3 -c 'import os, sys; print(os.path.realpath(sys.argv[1]))' "$ROOT_ENV_FILE")"
+fi
+
 # The token or secret leaves .env only through `migrate`, which stores it first
 # and leaves in place anything it could not store.
 SECRETS_LOADER="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../solar-paths/scripts" && pwd)/solar_secrets.sh"
@@ -24,12 +29,13 @@ if grep -Eq '^[[:space:]]*(export[[:space:]]+)?SOLAR_N8N_WEBHOOK_SECRET[[:space:
 fi
 
 # Next to .env, so the last `mv` is a rename and never a half-written copy.
-WORK_ENV_FILE="$(mktemp "$ROOT_ENV_FILE.XXXXXX")"
-cp "$ROOT_ENV_FILE" "$WORK_ENV_FILE"
+WORK_ENV_FILE=""
 cleanup() {
   rm -f "$WORK_ENV_FILE" "${tmp:-}"
 }
 trap cleanup EXIT
+WORK_ENV_FILE="$(mktemp "$ROOT_ENV_FILE.XXXXXX")"
+cp "$ROOT_ENV_FILE" "$WORK_ENV_FILE"
 
 read_key() {
   local key="$1"
@@ -192,8 +198,13 @@ mv "$tmp" "$WORK_ENV_FILE"
 if cmp -s "$WORK_ENV_FILE" "$ROOT_ENV_FILE"; then
   echo "OK: solar-gateway block already up to date in .env."
 else
-  mv "$WORK_ENV_FILE" "$ROOT_ENV_FILE"
-  WORK_ENV_FILE=""
+  tmp="$(mktemp "$ROOT_ENV_FILE.XXXXXX")"
+  cp -p "$ROOT_ENV_FILE" "$tmp"          # its permissions, also when it is read-only
+  mode="$(python3 -c 'import os, sys; print(oct(os.stat(sys.argv[1]).st_mode & 0o777)[2:])' "$tmp")"
+  chmod u+w "$tmp"
+  cat "$WORK_ENV_FILE" >"$tmp"
+  chmod "$mode" "$tmp"
+  mv -f "$tmp" "$ROOT_ENV_FILE"
   echo "OK: wrote compact solar-gateway block in .env."
 fi
 

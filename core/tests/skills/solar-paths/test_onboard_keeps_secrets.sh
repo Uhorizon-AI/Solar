@@ -56,6 +56,27 @@ check() {
   assert_ok "$name: reports it" grep -q "still in .env" <<<"$out"
   assert_ok "$name: does not claim it is absent" refute grep -q "$key is deliberately absent" "$ws/.env"
 
+  printf '%s=REPLACE_ME\n' "$key" >"$store"
+  run >/dev/null
+  assert_ok "$name: a placeholder in the store does not block the secret" grep -qx "$key=value-two" "$store"
+  assert_ok "$name: and it leaves .env" refute grep -q "^$key=" "$ws/.env"
+
+  mv "$ws/.env" "$TMP/$name-real.env"
+  ln -s "$TMP/$name-real.env" "$ws/.env"
+  printf 'LINKED=1\n' >"$TMP/$name-real.env"
+  chmod 640 "$TMP/$name-real.env"
+  run >/dev/null
+  assert_ok "$name: keeps a linked .env linked" test -L "$ws/.env"
+  assert_ok "$name: writes the file behind the link" grep -q "^$visible=" "$TMP/$name-real.env"
+  assert_ok "$name: with the permissions it had" \
+    test "$(python3 -c 'import os, sys; print(oct(os.stat(sys.argv[1]).st_mode)[-3:])' "$TMP/$name-real.env")" = 640
+  printf 'LINKED=1\n' >"$TMP/$name-real.env"
+  chmod 400 "$TMP/$name-real.env"
+  assert_ok "$name: a read-only .env does not stop it" run
+  assert_ok "$name: and it stays read-only" \
+    test "$(python3 -c 'import os, sys; print(oct(os.stat(sys.argv[1]).st_mode)[-3:])' "$TMP/$name-real.env")" = 400
+  rm "$ws/.env"
+
   # A store that cannot be created: a file sits where its folder should be.
   printf '%s=value-three\n' "$key" >"$ws/.env"
   : >"$TMP/$name-blocker"

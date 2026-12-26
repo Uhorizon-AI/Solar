@@ -70,6 +70,8 @@ plant_user_files "$WS"
 ln -s "$WS/planets/gone/skills/old" "$WS/.claude/skills/gone:old"
 ln -s "$WS/planets/gone/agents/old.md" "$WS/.claude/agents/gone:old.md"
 ln -s "$TMP/elsewhere" "$WS/.claude/skills/my-link"
+ln -s "$TMP/old-install/core/skills/other" "$WS/.claude/skills/my-broken-link"
+mkdir -p "$WS/.agents/skills/demo:tool"
 printf '# Auto-generated from x by sync-clients.sh\n' >"$WS/.gemini/commands/gone:old.toml"
 mkdir -p "$WS/.cursor/skills/demo:tool"
 echo 'older copy' >"$WS/.cursor/skills/demo:tool/SKILL.md"
@@ -81,6 +83,12 @@ assert_ok "first sync removes a stale generated command" absent "$WS/.gemini/com
 assert_ok "keeps a link that does not point at Solar" test -L "$WS/.claude/skills/my-link"
 assert_ok "refreshes a copy made before the record existed" \
   cmp -s "$WS/planets/demo/skills/tool/SKILL.md" "$WS/.cursor/skills/demo:tool/SKILL.md"
+assert_ok "keeps aside the copy it replaced" grep -qx "older copy" \
+  "$(echo "$WS"/.cursor/.replaced-by-solar/*/skills/demo:tool/SKILL.md)"
+assert_ok "says where it is" grep -q "replaced-by-solar" <<<"$first"
+assert_ok "keeps a broken link: its volume may be unmounted" test -L "$WS/.claude/skills/my-broken-link"
+agents="$(run_sync "$WS" --antigravity-only)"
+assert_ok "the .agents notice gets through an update" grep -q "  ! Antigravity already has 'demo:tool'" <<<"$agents"
 assert_ok "first sync says it left personal entries" grep -q "left unchanged" <<<"$first"
 
 # `solar client update` filters the sync output: the notice has to get through.
@@ -89,8 +97,10 @@ shown="$(bash -c 'source "$1"; solar_client_update_view "$2"' _ \
   "$(dirname "$SYNC_SCRIPT")/client_lib.sh" "$TMP/update-logs/view.log" <<<"$first" || true)"
 assert_ok "update shows the notice too" grep -q "left unchanged" <<<"$shown"
 
+echo 'changed since' >>"$WS/planets/demo/skills/tool/SKILL.md"
 second="$(run_sync "$WS" "${IDES[@]}")"
 check_user_files "$WS" "second sync"
+assert_ok "keeps aside nothing on the next sync" test "$(ls "$WS/.cursor/.replaced-by-solar" | wc -l | tr -d ' ')" = 1
 assert_ok "does not repeat the notice on every sync" bash -c '! grep -q "left unchanged" <<<"$1"' _ "$second"
 
 # --- a published resource still goes away with its source
