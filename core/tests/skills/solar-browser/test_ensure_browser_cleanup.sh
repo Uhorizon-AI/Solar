@@ -303,7 +303,12 @@ echo 900 >"$MARK"
   }
   export -f ps listed_ps
   run --stop
+  : >"$LOOKS"
+  cp "$KILLED" "$TMP/killed-stop"
+  run --start
 )
+result "nor one that appears during an agent's --start" test ! -s "$KILLED"
+cp "$TMP/killed-stop" "$KILLED"
 result "nor one the user opens while the agent's is being closed" test ! -s "$KILLED"
 rm "$MARK"
 run --stop --force
@@ -332,7 +337,9 @@ rm "$FAKE_PID" "$MARK" 2>/dev/null
 run --start
 run --start
 result "a second --start of an agent keeps the mark" cmp -s "$MARK" "$FAKE_PID"
-rm "$FAKE_PID"
+for opened in "" yes; do                   # the agent's is still open, or a new one is opened
+[[ -z "$opened" ]] || rm "$FAKE_PID"
+echo 1 >"$MARK"
 python3 - "$SCRIPT" "$TMP" <<'P'
 import os, pty, subprocess, sys
 env = {**os.environ, "SOLAR_WORKSPACE": sys.argv[2] + "/ws", "SOLAR_BROWSER_SKIP_DOTENV": "1"}
@@ -340,7 +347,8 @@ env.pop("SOLAR_ROOT", None)
 _, terminal = pty.openpty()
 subprocess.run(["bash", sys.argv[1], "--start"], stdin=terminal, stdout=subprocess.DEVNULL, env=env)
 P
-result "nor one opened by the user with its output redirected" test ! -e "$MARK"
+result "a user's --start with its output redirected leaves none${opened:+, new browser}" test ! -e "$MARK"
+done
 rm "$FAKE_PID"; echo 1 >"$MARK"
 run_person --start
 result "a browser opened by the user has no mark" test ! -e "$MARK"

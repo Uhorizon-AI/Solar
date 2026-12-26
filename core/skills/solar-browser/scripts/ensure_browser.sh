@@ -227,6 +227,11 @@ run_by_person() {
   [[ -t 0 && -t 1 ]]
 }
 
+# Enough to call the browser the user's: a person may redirect the output.
+maybe_person() {
+  [[ -t 0 || -t 1 ]]
+}
+
 # Holds the pid of the Chrome an agent opened. Without it, or with another pid, a person did.
 AGENT_BROWSER_FILE="$BROWSER_PROFILE_DIR/.solar-opened-by-agent"
 
@@ -244,14 +249,14 @@ opened_by_person() {
   [[ -z "$mark" ]] || ! grep -qxF -- "$mark" <<<"$pids"
 }
 
-# With "agent", only the Chrome an agent opened: the user may open another one meanwhile.
+# Args: agent (only the Chrome an agent opened: the user may open another meanwhile) | any
 kill_stale_daemons() {
   local pid only=""
-  [[ "${1:-}" != "agent" ]] || only="$(agent_browser_pid)"
+  [[ "$1" != "agent" ]] || only="$(agent_browser_pid)"
   local found=0
   while IFS= read -r pid; do
     [[ -n "$pid" ]] || continue
-    [[ "${1:-}" != "agent" || "$pid" == "$only" ]] || continue
+    [[ "$1" != "agent" || "$pid" == "$only" ]] || continue
     found=1
     kill "$pid" 2>/dev/null || true
   done < <(list_daemon_pids)
@@ -282,7 +287,7 @@ if [[ "$WANT_STOP" == "true" ]]; then
   fi
   cleanup_excess_browser_mcp_processes
   if [[ "$WANT_FORCE" == "true" ]] || run_by_person; then
-    kill_stale_daemons
+    kill_stale_daemons any
   else
     kill_stale_daemons agent
   fi
@@ -297,7 +302,7 @@ fi
 cleanup_excess_browser_mcp_processes
 
 if browser_ready; then
-  if [[ "$WANT_START" == "true" ]] && run_by_person; then
+  if [[ "$WANT_START" == "true" ]] && maybe_person; then
     rm -f "$AGENT_BROWSER_FILE"            # from now on it is the user's
   fi
   echo "✅ Solar browser already healthy at $(browser_debug_url)"
@@ -320,7 +325,7 @@ fi
 mkdir -p "$BROWSER_PROFILE_DIR"
 mkdir -p "$(dirname "$BROWSER_LOG_PATH")"
 
-kill_stale_daemons
+if run_by_person; then kill_stale_daemons any; else kill_stale_daemons agent; fi
 
 BROWSER_BINARY="$(find_browser_binary || true)"
 if [[ -z "$BROWSER_BINARY" ]]; then
@@ -339,7 +344,7 @@ nohup "$BROWSER_BINARY" \
   --disable-sync \
   --new-window \
   about:blank >>"$BROWSER_LOG_PATH" 2>&1 &
-if [[ -t 0 || -t 1 ]]; then                # a person, also with the output redirected
+if maybe_person; then
   rm -f "$AGENT_BROWSER_FILE"
 else
   echo "$!" >"$AGENT_BROWSER_FILE" || true
