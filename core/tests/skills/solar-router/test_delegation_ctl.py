@@ -390,6 +390,50 @@ class TestRuntimeLimits(DelegationCtlTestCase):
         self.assertEqual((code, len(calls)), (2, 2))
         self.assertIn("state unavailable", err.getvalue())
 
+    def test_a_stop_applies_to_actions_named_status_or_check(self):
+        import mandates
+        for action in ("status", "check"):
+            self.assertTrue(mandates.check_mandate("fixture-active", action)["ok"])
+        self.write_events("fixture-active", {"ts": "2026-01-01T00:00:00Z", "event": "stop_requested"})
+        for action in ("status", "check"):
+            self.assertFalse(mandates.check_mandate("fixture-active", action)["ok"])
+        self.break_state()
+        for action in ("status", "check"):
+            errors = mandates.check_mandate("fixture-active", action)["errors"]
+            self.assertTrue(any("state unavailable" in e for e in errors), errors)
+
+    def test_a_stop_that_arrives_before_the_reservation_is_obeyed(self):
+        import contextlib
+        import io
+        from unittest import mock
+        import mandates
+        real = mandates.validate_mandate
+
+        def then_stop(*args, **kwargs):
+            errors = real(*args, **kwargs)
+            self.write_events("fixture-active", {"ts": "2026-01-01T00:00:00Z", "event": "stop_requested"})
+            return errors
+
+        err = io.StringIO()
+        with mock.patch.object(mandates, "validate_mandate", side_effect=then_stop), contextlib.redirect_stderr(err):
+            code = delegation_ctl.cmd_record_usage(
+                SimpleNamespace(name="fixture-active", action="run", items=1, automated=False))
+        self.assertEqual(code, 2)
+        self.assertIn("stop requested", err.getvalue())
+        events = delegation_ctl.runtime_events("fixture-active")
+        self.assertFalse([e for e in events if e["event"] == "usage_reserved"])
+
+    def test_activation_needs_readable_stop_orders(self):
+        import sqlite3
+        from unittest import mock
+        import mandates
+        path = self.del_dir / "fixture-shadow.yaml"
+        with mock.patch.object(mandates, "shadow_evidence_count", return_value=1):
+            self.assertEqual(mandates.validate_mandate(path, for_activate=True), [])
+            with mock.patch.object(mandates, "runtime_events", side_effect=sqlite3.DatabaseError("malformed")):
+                errors = mandates.validate_mandate(path, for_activate=True)
+        self.assertTrue(any("state unavailable" in e for e in errors), errors)
+
     def test_unreadable_state_refuses_activation_and_says_why(self):
         self.break_state()
         proc = self.cli("activate", "fixture-shadow", "--i-approve")

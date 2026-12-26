@@ -7,7 +7,7 @@ The format is based on Keep a Changelog.
 ## [Unreleased]
 
 ### Fixed
-- mandates (#234): when the runtime state cannot be read, a mandate is refused with `runtime state unavailable`. Before, its events came back empty and a stop order was ignored
+- mandates (#234): when the runtime state cannot be read, a mandate is refused with `runtime state unavailable`. Before, its events came back empty and a stop order was ignored. Stop orders also apply to actions named `status` or `check`, and to one that arrives while usage is being reserved
 
 ## [0.67.2] - 2026-12-25
 

@@ -274,7 +274,6 @@ def runtime_limit_errors(
     *,
     action: str | None = None,
     requested_items: int | None = None,
-    operational: bool = True,
     automated: bool = False,
     events: list[dict[str, Any]] | None = None,
 ) -> list[str]:
@@ -300,9 +299,6 @@ def runtime_limit_errors(
                 errors.append(
                     f"daily volume limit: used={used} requested={requested_items} max={limit}"
                 )
-
-    if not operational:
-        return errors
 
     if any(event.get("event") == "stop_requested" for event in runtime):
         errors.append("runtime stop requested")
@@ -385,9 +381,10 @@ def validate_mandate(
         safe = shadow_safe_actions(text)
         try:
             evidence = shadow_evidence_count(path.stem, allowed, safe)
+            runtime_events(path.stem)
         except STATE_ERRORS as exc:
             evidence = None
-            errors.append(f"runtime state unavailable, shadow evidence cannot be checked: {exc}")
+            errors.append(f"runtime state unavailable, evidence and stop orders cannot be checked: {exc}")
         if evidence is not None and evidence < 1:
             errors.append(
                 "no valid shadow evidence in shadow.jsonl — need JSON with "
@@ -411,19 +408,18 @@ def validate_mandate(
                     )
             elif mode != "active":
                 errors.append(f"execute requires mode=active (mode={mode})")
-            # Stop conditions and cadence apply to every executable A3 action.
-            errors.extend(
-                runtime_limit_errors(
-                    path,
-                    text,
-                    action=action,
-                    requested_items=requested_items,
-                    operational=True,
-                    automated=automated,
-                )
-            )
         elif mode not in {"shadow", "active", "paused", "revoked"} and mode:
             errors.append(f"execute requires mode=active (mode={mode})")
+        # Stop conditions and cadence apply to every A3 action, whatever its name.
+        errors.extend(
+            runtime_limit_errors(
+                path,
+                text,
+                action=action or "status",
+                requested_items=requested_items,
+                automated=automated,
+            )
+        )
 
     if not name:
         errors.append("name missing")
@@ -494,11 +490,12 @@ def cmd_record_usage(args: argparse.Namespace) -> int:
         return 2
 
     def decide(events: list[dict[str, Any]]):
-        volume_errors = runtime_limit_errors(
+        # Again inside the transaction: a stop may have arrived since the first check.
+        limit_errors = runtime_limit_errors(
             path, text, action=args.action, requested_items=args.items,
-            operational=False, events=events)
-        if volume_errors:
-            return volume_errors
+            automated=getattr(args, "automated", False), events=events)
+        if limit_errors:
+            return limit_errors
         return {
             "ts": utc_now(),
             "event": "usage_reserved",
