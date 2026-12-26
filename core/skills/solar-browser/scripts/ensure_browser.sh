@@ -108,7 +108,8 @@ cleanup_excess_browser_mcp_processes() {
 
   local orphans
   # macOS BSD ps uses etime= (D-HH:MM:SS) instead of etimes= (GNU, integer secs)
-  orphans="$(ps -axo pid=,ppid=,etime=,command= | awk -v keep="$keep" '
+  # LC_ALL=C: this reads the arguments of every process, and BSD awk aborts on bytes that are not UTF-8.
+  orphans="$(ps -axo pid=,ppid=,etime=,command= | LC_ALL=C awk -v keep="$keep" '
     function etime_to_secs(e,    parts, days, h, m, s, n) {
       days = 0
       if (split(e, parts, "-") == 2) { days = parts[1] + 0; e = parts[2] }
@@ -120,13 +121,14 @@ cleanup_excess_browser_mcp_processes() {
     # The helper itself, not a client or a log viewer that names the package in its arguments.
     function is_helper(c) {
       return c ~ /^([^ ]*\/)?chrome-devtools-mcp( |$)/ ||
-             c ~ /^([^ ]*\/)?(npm exec|npx) +(-[^ ]+ +)*chrome-devtools-mcp/ ||
-             c ~ /^([^ ]*\/)?node +[^ ]*chrome-devtools-mcp/
+             c ~ /^([^ ]*\/)?(npm exec|npx) +(-[^ ]+ +)*chrome-devtools-mcp([@ ]|$)/ ||
+             c ~ /^([^ ]*\/)?node +([^ ]*\/)?chrome-devtools-mcp([\/@ ]|$)/
     }
     {
       pid = $1; parent[pid] = $2; secs[pid] = etime_to_secs($3)
       $1 = $2 = $3 = ""; sub(/^ +/, "")
-      if ($0 ~ /^([^ ]*\/)?(launchd|init|systemd)( |$)/) init[pid] = 1
+      if (pid == 1 && $0 ~ /^([^ ]*\/)?(launchd|init|systemd)( |$)/) init[pid] = 1
+      if ($0 ~ /^([^ ]*\/)?systemd --user( |$)/) init[pid] = 1
       if (is_helper($0)) { helper[pid] = 1; total++ }
     }
     END {
@@ -137,16 +139,19 @@ cleanup_excess_browser_mcp_processes() {
         if (parent[top] in init) print secs[pid], pid, total - keep
       }
     }
-  ' | sort -k1,1nr -k2,2n)"
+  ' | LC_ALL=C sort -k1,1nr -k2,2n)" || orphans=""      # cleaning up never stops the browser from starting
   [[ -n "$orphans" ]] || return 0
 
   local _secs pid excess ended=0
   while read -r _secs pid excess; do
     [[ "$ended" -lt "$excess" ]] || break
-    kill "$pid" 2>/dev/null || true
-    ended=$((ended + 1))
+    if kill "$pid" 2>/dev/null; then
+      ended=$((ended + 1))
+    fi
   done <<<"$orphans"
-  echo "🧹 Ended $ended browser DevTools MCP process(es) whose client is gone."
+  if [[ "$ended" -gt 0 ]]; then
+    echo "🧹 Ended $ended browser DevTools MCP process(es) whose client is gone."
+  fi
 }
 
 count_browser_mcp_processes() {

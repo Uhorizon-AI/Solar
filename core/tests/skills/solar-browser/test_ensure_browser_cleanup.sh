@@ -13,7 +13,7 @@ echo '{}' >"$TMP/ws/.solar/settings.json"
 cd "$TMP/ws"
 export PS_TABLE="$TMP/ps" KILLED="$TMP/killed"
 ps() {   # the columns the script asked for, out of: pid ppid etime command
-  awk -v want="$*" '{
+  LC_ALL=C awk -v want="$*" '{
     pid = $1; ppid = $2; etime = $3; $1 = $2 = $3 = ""; sub(/^ +/, "")
     out = ""
     if (want ~ /[ ,]pid=/) out = out pid " "
@@ -22,7 +22,10 @@ ps() {   # the columns the script asked for, out of: pid ppid etime command
     print out $0
   }' "$PS_TABLE"
 }
-kill() { echo "${!#}" >>"$KILLED"; }
+kill() {
+  [[ "${!#}" != "${KILL_DENIED:-}" ]] || return 1
+  echo "${!#}" >>"$KILLED"
+}
 curl() { return 1; }
 export -f ps kill curl
 
@@ -88,6 +91,34 @@ check "a parent that cannot be identified keeps the helper" 0 "" <<'T'
 301 1 02:00:00 npm exec chrome-devtools-mcp@latest
 302 999 02:00:00 chrome-devtools-mcp
 T
+
+check "a package that only starts with the same name is not a helper" 0 "" <<'T'
+1 0 09-00:00:00 /sbin/launchd
+400 1 02:00:00 node /work/chrome-devtools-mcp-tools/agent.js
+401 400 02:00:00 npm exec chrome-devtools-mcp@latest
+T
+
+check "only the init of the system adopts orphans, not any process called init" 0 "" <<'T'
+1 0 09-00:00:00 /init
+60 1 02:00:00 /init
+301 60 02:00:00 npm exec chrome-devtools-mcp@latest
+302 301 02:00:00 chrome-devtools-mcp
+T
+
+KILL_DENIED=301
+export KILL_DENIED
+check "a helper that cannot be ended does not use up the excess" 1 "302" <<'T'
+1 0 09-00:00:00 /sbin/launchd
+301 1 02:00:00 chrome-devtools-mcp
+302 1 01:00:00 chrome-devtools-mcp
+T
+unset KILL_DENIED
+
+utf8="$(locale -a 2>/dev/null | grep -iE '^(en_US|C)\.utf-?8$' | head -1)"
+export LC_ALL="${utf8:-C}"
+printf '1 0 09-00:00:00 /sbin/launchd\n70 1 02:00:00 other caf\xe9 process\n301 1 02:00:00 chrome-devtools-mcp\n' >"$TMP/bytes"
+check "a process of someone else with bytes that are not UTF-8 does not break the script" 0 "301" <"$TMP/bytes"
+unset LC_ALL
 
 echo "PASS=$PASS FAIL=$FAIL"
 [[ "$FAIL" -eq 0 ]]
