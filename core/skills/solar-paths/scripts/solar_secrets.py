@@ -296,7 +296,8 @@ def migrate(workspace: Path) -> dict:
     * more than one distinct value: conflict, nothing touched for that name;
     * a line that is not plainly readable (trailing comment, expansion):
       ambiguous, nothing touched for that name;
-    * an empty assignment carries no value and is removed.
+    * an empty assignment, or the old ``REPLACE_ME`` placeholder, carries no
+      value and is removed.
 
     The store is written, and its new text checked, before any ``.env`` is
     touched. The whole run holds a lock on the store, so two migrations sharing
@@ -382,7 +383,9 @@ def _migrate_locked(store: Path, candidates: list[Path]) -> dict:
             if not safe:
                 ambiguous_files.append(f"{path}:{name}")
                 continue
-            found.setdefault(name, []).append((path, index, _interpret_value(line)))
+            value = _interpret_value(line)
+            # Older onboarding wrote this placeholder: it is not a secret.
+            found.setdefault(name, []).append((path, index, "" if value == "REPLACE_ME" else value))
 
     result: dict[str, list[str]] = dict(
         moved=[], dropped=[], removed_empty=[], conflicts=[],

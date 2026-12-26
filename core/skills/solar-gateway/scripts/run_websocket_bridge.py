@@ -12,8 +12,10 @@ import pathlib
 import signal
 import subprocess
 import sys
+import time
 import traceback
-from typing import Any, Dict
+import weakref
+from typing import Any, Dict, Optional
 
 try:
     from websockets.server import serve
@@ -48,7 +50,11 @@ _SCRIPT_DIR = pathlib.Path(__file__).resolve().parent
 _PATHS_SCRIPTS = _SCRIPT_DIR.parent.parent / "solar-paths" / "scripts"
 if str(_PATHS_SCRIPTS) not in sys.path:
     sys.path.insert(0, str(_PATHS_SCRIPTS))
+_ROUTER_SCRIPTS = _SCRIPT_DIR.parent.parent / "solar-router" / "scripts"
+if str(_ROUTER_SCRIPTS) not in sys.path:
+    sys.path.append(str(_ROUTER_SCRIPTS))
 
+from conversation_log import sanitize_id  # noqa: E402
 from solar_paths import resolve_solar_paths  # noqa: E402
 
 _SOLAR_WORKSPACE, _SOLAR_ROOT = resolve_solar_paths()
@@ -90,6 +96,15 @@ def _failed_router_result(
     }
 
 
+def _n8n_timeout_result(payload: Dict[str, Any]) -> Dict[str, Any]:
+    return _failed_router_result(
+        payload,
+        f"n8n sync budget exceeded ({n8n_sync_timeout_sec()}s)",
+        error_code="n8n_sync_timeout",
+        reply_text=N8N_SYNC_TIMEOUT_REPLY,
+    )
+
+
 def _parse_router_stdout(stdout: str, stderr: str, payload: Dict[str, Any]) -> Dict[str, Any]:
     text = (stdout or "").strip()
     if text:
@@ -101,13 +116,14 @@ def _parse_router_stdout(stdout: str, stderr: str, payload: Dict[str, Any]) -> D
     return _failed_router_result(payload, error_msg)
 
 
-def call_router(payload: Dict[str, Any]) -> Dict[str, Any]:
+def call_router(payload: Dict[str, Any], deadline: Optional[float] = None) -> Dict[str, Any]:
     """
     Forward the full request payload to solar-router v3.
     Returns the parsed router v3 JSON response dict.
 
     channel=n8n uses a dedicated process group and a 90s budget. On timeout
-    that pgid is killed (not the WebSocket server's).
+    that pgid is killed (not the WebSocket server's). `deadline` (monotonic) counts
+    the time already spent waiting for a turn; past it the router never starts.
     """
     router_payload = {
         "request_id": payload.get("request_id", "n/a"),
@@ -126,7 +142,9 @@ def call_router(payload: Dict[str, Any]) -> Dict[str, Any]:
     channel = str(router_payload.get("channel") or "").strip().lower()
 
     if channel == "n8n":
-        timeout = n8n_sync_timeout_sec()
+        timeout = n8n_sync_timeout_sec() if deadline is None else deadline - time.monotonic()
+        if timeout <= 0:
+            return _n8n_timeout_result(payload)
         proc = subprocess.Popen(
             cmd,
             stdin=subprocess.PIPE,
@@ -147,12 +165,7 @@ def call_router(payload: Dict[str, Any]) -> Dict[str, Any]:
                 proc.wait(timeout=5)
             except subprocess.TimeoutExpired:
                 proc.kill()
-            return _failed_router_result(
-                payload,
-                f"n8n sync budget exceeded ({timeout}s)",
-                error_code="n8n_sync_timeout",
-                reply_text=N8N_SYNC_TIMEOUT_REPLY,
-            )
+            return _n8n_timeout_result(payload)
         return _parse_router_stdout(stdout or "", stderr or "", payload)
 
     proc = subprocess.run(
@@ -164,6 +177,37 @@ def call_router(payload: Dict[str, Any]) -> Dict[str, Any]:
         cwd=str(_SOLAR_WORKSPACE),
     )
     return _parse_router_stdout(proc.stdout or "", proc.stderr or "", payload)
+
+
+# One turn at a time per conversation: the router reads the chat's summary when it starts and saves it
+# when it ends, so two turns at once would lose one. An entry lives while a request holds or awaits it.
+_turns: "weakref.WeakValueDictionary[str, asyncio.Lock]" = weakref.WeakValueDictionary()
+
+
+def _turn_key(payload: Dict[str, Any]) -> str:
+    """The name of the router's summary file for this request (`conversation_key`, `summary_file`)."""
+    session, user = (str(payload.get(k, "")).strip() for k in ("session_id", "user_id"))
+    return sanitize_id(session or user or "default")
+
+
+async def route(payload: Dict[str, Any]) -> Dict[str, Any]:
+    """Run the router in a thread: it takes minutes, and a blocked event loop accepts no other message."""
+    budget = None
+    if str(payload.get("channel") or "").strip().lower() == "n8n":
+        budget = n8n_sync_timeout_sec()              # the caller waits this long in all, its turn included
+    deadline = None if budget is None else time.monotonic() + budget
+    key = _turn_key(payload)
+    turn = _turns.get(key)
+    if turn is None:
+        turn = _turns[key] = asyncio.Lock()
+    try:
+        await asyncio.wait_for(turn.acquire(), budget)
+    except asyncio.TimeoutError:
+        return _n8n_timeout_result(payload)
+    try:
+        return await asyncio.to_thread(call_router, payload, deadline)
+    finally:
+        turn.release()
 
 
 async def handle_connection(websocket) -> None:
@@ -190,7 +234,7 @@ async def handle_connection(websocket) -> None:
             if not validate_request(payload):
                 raise ValueError("Invalid request payload: missing required fields or type != request")
 
-            router_response = call_router(payload)
+            router_response = await route(payload)
 
             # Envelope: minimal transport metadata + full router v3 response
             response = {
