@@ -698,14 +698,27 @@ solar_client_list_install_artifacts() {
   done < <(solar_client_install_prune_denylist)
 }
 
+# True unless a folder holds only links and Solar's own record. Caches never count.
+solar_client_has_own_files() {
+  case "${1##*/}" in .pytest_cache|.DS_Store) return 1 ;; esac
+  [[ -n "$(find "$1/" -type f ! -name .solar-managed ! -name .DS_Store 2>/dev/null | head -n 1)" ]]
+}
+
 solar_client_prune_install_root() {
   local root="$1"
   local dry_run="${2:-false}"
-  local path
+  local path kept
+  kept="$root/.ide-folders.pre-upgrade.$(date +%Y%m%d%H%M%S)"
   while IFS= read -r path; do
     [[ -n "$path" ]] || continue
     if [[ "$dry_run" == true ]]; then
       echo "would remove: $path"
+    elif solar_client_has_own_files "$path"; then
+      # Personal skills or settings may be here, if this install was once a workspace.
+      mkdir -p "$kept"
+      chmod 700 "$kept"
+      mv "$path" "$kept/"
+      echo "OK: moved $path to $kept/"
     else
       rm -rf "$path"
       echo "OK: removed $path"

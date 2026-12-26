@@ -365,7 +365,7 @@ def _is_referenced(name: str, texts: dict[Path, list[str]]) -> bool:
 
 
 def _migrate_locked(store: Path, candidates: list[Path]) -> dict:
-    stored = read()
+    stored = {name: value for name, value in read().items() if value != "REPLACE_ME"}
     texts: dict[Path, list[str]] = {}
     found: dict[str, list[tuple[Path, int, str | None]]] = {}
     ambiguous_files: list[str] = []

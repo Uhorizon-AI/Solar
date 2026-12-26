@@ -66,6 +66,10 @@ popd >/dev/null
 assert_ok "skip-prune leaves dummy" test -d "$INSTALL/.cursor/skills/dummy-skill"
 
 mkdir -p "$INSTALL/.cursor/skills/dummy-skill2"
+# Personal files are moved, not deleted (#238); a folder with only links goes away.
+mkdir -p "$INSTALL/.claude/skills/mine" "$INSTALL/.gemini/skills"
+echo 'personal' >"$INSTALL/.claude/skills/mine/SKILL.md"
+ln -s "$INSTALL/core/skills/solar-client" "$INSTALL/.gemini/skills/solar-client"
 
 # User data in the install folder or in .solar/ must survive (#232).
 mkdir -p "$INSTALL/sun"
@@ -77,6 +81,11 @@ pushd "$WS" >/dev/null
 bash "$INSTALL_SOLAR" client upgrade >/dev/null 2>&1
 popd >/dev/null
 assert_ok "upgrade prunes .cursor" test ! -d "$INSTALL/.cursor"
+assert_ok "upgrade takes .claude out of the install" test ! -e "$INSTALL/.claude"
+assert_ok "upgrade keeps its personal files aside" grep -qx personal \
+  "$(echo "$INSTALL"/.ide-folders.pre-upgrade.*/.claude/skills/mine/SKILL.md)"
+assert_ok "upgrade removes a folder with only links" test ! -e "$INSTALL/.gemini"
+assert_ok "and does not keep it" bash -c '! ls -d "$1"/.ide-folders.pre-upgrade.*/.gemini 2>/dev/null' _ "$INSTALL"
 assert_ok "upgrade keeps sun/ in the install" grep -qx memory "$INSTALL/sun/MEMORY.md"
 assert_ok "upgrade keeps .env in the install" grep -qx 'KEY=install' "$INSTALL/.env"
 assert_ok "upgrade keeps an orphan .solar/.env" grep -qx 'KEY=orphan' "$WS/.solar/.env"
