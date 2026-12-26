@@ -75,6 +75,8 @@ def n8n_sync_timeout_sec() -> int:
 
 
 N8N_SYNC_TIMEOUT_REPLY = "I couldn't answer in time. Please try again."
+# The router started: the work may be done although there is no answer.
+UNFINISHED_REPLY = "I could not finish answering. It may have been done: please check before you send it again."
 FAILURE_REPLY = "Something went wrong and I could not answer your message. Please try again."
 # With less time than this the router would start, maybe act, and be cut before it answers.
 N8N_MIN_START_SEC = 10
@@ -104,13 +106,14 @@ def _n8n_timeout_result(payload: Dict[str, Any]) -> Dict[str, Any]:
         payload,
         f"n8n sync budget exceeded ({n8n_sync_timeout_sec()}s)",
         error_code="n8n_sync_timeout",
-        reply_text=N8N_SYNC_TIMEOUT_REPLY,
+        reply_text="I couldn't answer in time. It may have been done: please check before you send it again.",
     )
 
 
 def _n8n_not_started_result(payload: Dict[str, Any]) -> Dict[str, Any]:
     """The time went by waiting for a turn. Nothing ran, so the same request may be sent again."""
     return {**_n8n_timeout_result(payload), "not_started": True,
+            "reply_text": N8N_SYNC_TIMEOUT_REPLY,
             "error": f"not started: no time left for a turn within the n8n budget ({n8n_sync_timeout_sec()}s)"}
 
 
@@ -123,10 +126,10 @@ def _parse_router_stdout(stdout: str, stderr: str, payload: Dict[str, Any]) -> D
             result = None
         if isinstance(result, dict):
             if result.get("status") == "failed" and not result.get("reply_text"):
-                result["reply_text"] = FAILURE_REPLY
+                result["reply_text"] = UNFINISHED_REPLY
             return result
     error_msg = (stderr or "").strip() or text or "router failed with no output"
-    return _failed_router_result(payload, error_msg, reply_text=FAILURE_REPLY)
+    return _failed_router_result(payload, error_msg, reply_text=UNFINISHED_REPLY)
 
 
 def call_router(payload: Dict[str, Any], deadline: Optional[float] = None) -> Dict[str, Any]:
@@ -268,7 +271,7 @@ async def handle_connection(websocket) -> None:
                 "request_id": request_id,
                 "status": "failed",
                 "provider_used": None,
-                "reply_text": FAILURE_REPLY,      # it reaches the chat: the detail goes in `error`
+                "reply_text": UNFINISHED_REPLY,   # it reaches the chat: the detail goes in `error`
                 "decision": {"kind": "direct_reply", "task_id": None, "priority_suggested": None},
                 "error_code": "bridge_error",
                 "error": str(exc) or type(exc).__name__,

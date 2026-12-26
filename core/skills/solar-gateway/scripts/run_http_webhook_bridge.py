@@ -634,6 +634,7 @@ class WebhookHandler(BaseHTTPRequestHandler):
             # Telegram already got its 200 and will not send the update again: say it in the chat.
             if isinstance(exc, AnswerLost):
                 notice = LOST_REPLY
+            success = notice != FAILURE_REPLY        # it may have run: a repeated update is not run again
             try:
                 send_telegram(chat_id, notice)
             except Exception as notice_exc:

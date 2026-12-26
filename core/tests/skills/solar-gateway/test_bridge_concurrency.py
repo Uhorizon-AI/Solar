@@ -241,7 +241,7 @@ def test_a_failure_that_cannot_be_reported_does_not_escape(telegram, monkeypatch
 def test_technical_detail_never_reaches_the_chat(monkeypatch, tmp_path):
     ws = _load_ws(monkeypatch, tmp_path)
     answer = ws._parse_router_stdout("", "Traceback: /private/path", _request("x"))
-    assert (answer["reply_text"], answer["error"]) == (ws.FAILURE_REPLY, "Traceback: /private/path")
+    assert (answer["reply_text"], answer["error"]) == (ws.UNFINISHED_REPLY, "Traceback: /private/path")
 
     def router(*_args):
         raise RuntimeError("secret detail")
@@ -249,7 +249,7 @@ def test_technical_detail_never_reaches_the_chat(monkeypatch, tmp_path):
     monkeypatch.setattr(ws, "call_router", router)
     socket = FakeSocket(_request("x"))
     asyncio.run(ws.handle_connection(socket))
-    assert (socket.sent[0]["reply_text"], socket.sent[0]["error"]) == (ws.FAILURE_REPLY, "secret detail")
+    assert (socket.sent[0]["reply_text"], socket.sent[0]["error"]) == (ws.UNFINISHED_REPLY, "secret detail")
 
 
 def test_the_router_does_not_start_with_too_little_time_left(monkeypatch, tmp_path):
@@ -300,7 +300,7 @@ def test_n8n_gets_a_text_when_the_state_cannot_be_read(monkeypatch, tmp_path):
 def test_a_router_failure_without_text_still_answers_the_chat(monkeypatch, tmp_path):
     ws = _load_ws(monkeypatch, tmp_path)
     answer = ws._parse_router_stdout('{"status": "failed", "reply_text": "", "error": "no provider"}', "", _request("x"))
-    assert (answer["reply_text"], answer["error"]) == (ws.FAILURE_REPLY, "no provider")
+    assert (answer["reply_text"], answer["error"]) == (ws.UNFINISHED_REPLY, "no provider")
 
 
 def test_a_router_that_cannot_be_launched_did_not_start(monkeypatch, tmp_path):
@@ -346,3 +346,4 @@ def test_telegram_is_told_that_the_answer_was_lost(telegram, monkeypatch):
     monkeypatch.setattr(bridge, "connect", lambda *_a, **_k: LosesTheAnswer())
     bridge.WebhookHandler.process_telegram_async("k", _request("x"), "456")
     assert sent == [("456", bridge.LOST_REPLY)]
+    assert not bridge.reserve_telegram_update("k"), "the same update is not run again"
