@@ -8,7 +8,7 @@ The format is based on Keep a Changelog.
 
 ### Fixed
 - browser (#235): `ensure_browser.sh` only ends `chrome-devtools-mcp` helpers whose client is gone. Before, above the threshold it ended the oldest ones, so parallel sessions lost their browser connection
-- browser (#244): `ensure_browser.sh --stop` counts sessions, not processes, so it stops with only yours open. If the processes cannot be listed it says so and keeps the browser
+- browser (#244): `ensure_browser.sh --stop` counts sessions, not processes: it stops when the only one open is the caller's, and refuses for any other. If the processes cannot be listed it says so and keeps the browser
 
 ## [0.67.2] - 2026-12-25
 

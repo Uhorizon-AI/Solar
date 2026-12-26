@@ -16,14 +16,14 @@ ps() {   # the columns the script asked for, out of: pid ppid etime command
   [[ -z "${PS_DENIED:-}" ]] || return 1
   local only="" table="$PS_TABLE"
   [[ "$*" != *" -p "* ]] || { only="${!#}"; table="${PS_LATER:-$PS_TABLE}"; }
-  LC_ALL=C awk -v want="$*" -v only="$only" 'only == "" || $1 == only {
+  LC_ALL=C sed "s/SELF/$$/" "$table" | LC_ALL=C awk -v want="$*" -v only="$only" 'only == "" || $1 == only {
     pid = $1; ppid = $2; etime = $3; $1 = $2 = $3 = ""; sub(/^ +/, "")
     out = ""
     if (want ~ /[ ,]pid=/) out = out pid " "
     if (want ~ /ppid=/)  out = out ppid " "
     if (want ~ /etime=/) out = out etime " "
     print out $0
-  }' "$table"
+  }'
 }
 kill() {
   [[ "${!#}" != "${KILL_DENIED:-}" ]] || return 1
@@ -31,7 +31,8 @@ kill() {
 }
 cat() {   # /proc/<pid>/cgroup of a process started with systemd-run
   case "$*" in
-    "/proc/${TRANSIENT:-none}/cgroup") echo "0::/user.slice/user@1000.service/app.slice/run-u7.service" ;;
+    "/proc/${TRANSIENT:-none}/cgroup") echo "0::/user.slice/user@1000.service/app.slice/my-browser-mcp.service" ;;
+    "/proc/302/cgroup") echo "0::/user.slice/user@1000.service/init.scope" ;;
     /proc/*) return 1 ;;
     *) command cat "$@" ;;
   esac
@@ -163,25 +164,51 @@ T
 grep -q "ps failed" "$TMP/out" && PASS=$((PASS + 1)) || { FAIL=$((FAIL + 1)); echo "FAIL it does not say why"; }
 unset PS_DENIED
 
-stop() {   # name, expected exit code, process table on stdin
+STOP_ARGS=(--stop)
+stop() {   # name, expected exit code, process table on stdin (SELF is the pid of the script)
   cat >"$PS_TABLE"
+  echo "900 1 02:00:00 chrome --remote-debugging-port=9222 --user-data-dir=/tmp/com.solar.browser-profile" >>"$PS_TABLE"
   : >"$KILLED"
-  env -u SOLAR_ROOT SOLAR_WORKSPACE="$TMP/ws" SOLAR_BROWSER_SKIP_DOTENV=1 \
-    bash "$SCRIPT" --stop >"$TMP/out" 2>&1
-  local code=$?
-  if [[ "$code" == "$2" ]]; then
+  env -u SOLAR_ROOT -u SOLAR_BROWSER_DEBUG_PORT -u SOLAR_BROWSER_PROFILE_DIR \
+    SOLAR_WORKSPACE="$TMP/ws" SOLAR_BROWSER_SKIP_DOTENV=1 \
+    bash "$SCRIPT" "${STOP_ARGS[@]}" >"$TMP/out" 2>&1
+  local code=$? closed=1
+  grep -qx 900 "$KILLED" && closed=0
+  if [[ "$code" == "$2" && "$closed" == "$2" ]]; then
     PASS=$((PASS + 1)); echo "ok   $1"
   else
     FAIL=$((FAIL + 1)); echo "FAIL $1: exit $code"; sed 's/^/     /' "$TMP/out"
   fi
 }
 
-stop "the browser stops with one session, whatever its number of processes" 0 <<'T'
+stop "the browser stops with only the caller's session, whatever its number of processes" 0 <<'T'
 1 0 09-00:00:00 /sbin/launchd
 100 1 05-00:00:00 claude
 101 100 05-00:00:00 npm exec chrome-devtools-mcp@latest
 102 101 05-00:00:00 chrome-devtools-mcp
 103 102 05-00:00:00 node /cache/node_modules/chrome-devtools-mcp/watchdog.js
+150 100 00:01 zsh
+SELF 150 00:01 bash ensure_browser.sh --stop
+T
+
+stop "the browser stops when nobody uses it" 0 <<'T'
+1 0 09-00:00:00 /sbin/launchd
+SELF 1 00:01 bash ensure_browser.sh --stop
+T
+
+stop "the browser is kept for a single session of someone else" 1 <<'T'
+1 0 09-00:00:00 /sbin/launchd
+100 1 05-00:00:00 claude
+101 100 05-00:00:00 chrome-devtools-mcp
+SELF 1 00:01 bash ensure_browser.sh --stop
+T
+
+stop "the browser is kept while the caller's client holds another session" 1 <<'T'
+1 0 09-00:00:00 /sbin/launchd
+100 1 05-00:00:00 claude
+101 100 05-00:00:00 chrome-devtools-mcp
+201 100 05-00:00:00 chrome-devtools-mcp
+SELF 100 00:01 bash ensure_browser.sh --stop
 T
 
 stop "the browser is kept while a second session exists" 1 <<'T'
@@ -195,6 +222,8 @@ T
 
 export PS_DENIED=1
 stop "the browser is kept when nobody can tell who uses it" 1 <<<""
+STOP_ARGS=(--stop --force)
+stop "a forced stop that cannot find the browser does not say it stopped it" 1 <<<""
 unset PS_DENIED
 
 utf8="$(locale -a 2>/dev/null | grep -iE '^(en_US|C)\.utf-?8$' | head -1)"

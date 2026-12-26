@@ -108,10 +108,13 @@ HELPER_AWK='
   }
 '
 
-# A transient service (systemd-run) is a child of the user systemd from the start: its parent does
-# not say that its client is gone, and systemd ends it itself.
-in_transient_service() {
-  [[ "$(cat "/proc/$1/cgroup" 2>/dev/null)" =~ /run-[^/]*\.service ]]
+# A service (systemd-run and the like) is a child of systemd from the start: its parent does not
+# say that its client is gone, and systemd ends what the service leaves.
+in_service() {
+  local unit
+  unit="$(cat "/proc/$1/cgroup" 2>/dev/null)" || return 1
+  unit="${unit##*/}"
+  [[ "$unit" == *.service && "$unit" != user@* ]]
 }
 
 # Ends DevTools MCP helpers above the threshold, oldest first, and only those whose client is gone.
@@ -161,7 +164,7 @@ cleanup_excess_browser_mcp_processes() {
   local _secs pid excess command now ended=0
   while read -r _secs pid excess command; do
     [[ "$ended" -lt "$excess" ]] || break
-    in_transient_service "$pid" && continue
+    in_service "$pid" && continue
     now="$(ps -o command= -p "$pid" 2>/dev/null | LC_ALL=C awk '{ $1 = $1; print }')" || now=""
     [[ "$now" == "$command" ]] || continue        # it ended, and its pid may be someone else's now
     if kill "$pid" 2>/dev/null; then
@@ -174,16 +177,23 @@ cleanup_excess_browser_mcp_processes() {
 }
 
 # Sessions, not processes: npm exec, the server and its watchdog are one. Anything else that names
-# the package counts too, so an unknown way to start it is never taken for nobody. Fails without ps.
-count_browser_mcp_sessions() {
+# the package counts too, so an unknown way to start it is never taken for nobody. The caller's own
+# session, the one whose client is also an ancestor of this script, is not counted, but only one can
+# be: a client may hold several. Fails without ps.
+count_other_browser_mcp_sessions() {
   local table
   table="$(ps -axo pid=,ppid=,command= 2>/dev/null)" || return 1
-  printf '%s\n' "$table" | LC_ALL=C awk "$HELPER_AWK"'
+  printf '%s\n' "$table" | LC_ALL=C awk -v self="$$" "$HELPER_AWK"'
+    { up[$1] = $2 }
     index($0, "chrome-devtools-mcp") {
       pid = $1; parent[pid] = $2; $1 = $2 = ""; sub(/^ +/, "")
       if (is_helper($0)) helper[pid] = 1
     }
-    END { for (pid in parent) if (!(parent[pid] in helper)) c++; print c + 0 }
+    END {
+      for (hops = 0; self > 1 && hops < 100; hops++) { mine[self] = 1; self = up[self] + 0 }
+      for (pid in parent) if (!(parent[pid] in helper)) { c++; if (parent[pid] in mine) own = 1 }
+      print c - own + 0
+    }
   '
 }
 
@@ -211,14 +221,17 @@ kill_stale_daemons() {
 }
 
 if [[ "$WANT_STOP" == "true" ]]; then
-  if ! mcp_count="$(count_browser_mcp_sessions)" && [[ "$WANT_FORCE" != "true" ]]; then
+  if ! other_count="$(count_other_browser_mcp_sessions)" && [[ "$WANT_FORCE" != "true" ]]; then
     echo "❌ Refusing to stop shared browser: the processes cannot be listed (ps failed), so other sessions cannot be ruled out." >&2
     exit 1
   fi
-  if [[ "$WANT_FORCE" != "true" && "${mcp_count:-0}" -gt 1 ]]; then
-    other_count=$((mcp_count - 1))
+  if [[ "$WANT_FORCE" != "true" && "${other_count:-0}" -gt 0 ]]; then
     echo "❌ Refusing to stop shared browser: detected ${other_count} other active chrome-devtools-mcp session(s)." >&2
     echo "   Safe stop allows only your current MCP session. Use --force only when you are sure no other workflow needs this runtime." >&2
+    exit 1
+  fi
+  if ! ps -axo pid= >/dev/null 2>&1; then
+    echo "❌ Could not stop the browser: the processes cannot be listed (ps failed)." >&2
     exit 1
   fi
   cleanup_excess_browser_mcp_processes
