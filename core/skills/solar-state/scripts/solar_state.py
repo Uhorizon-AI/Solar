@@ -903,7 +903,11 @@ def _daily_backup(conn: sqlite3.Connection, base: Path) -> None:
     except OSError:
         pass
     try:
-        backup_if_due(conn, base)
+        if backup_if_due(conn, base) is not None:
+            try:
+                os.utime(lock, (0, 0))           # a recent time means a failed try, never a good copy
+            except OSError:
+                pass
         _backup_retry_at.pop(key, None)
     except (OSError, sqlite3.Error) as exc:
         _backup_retry_at[key] = time.monotonic() + BACKUP_RETRY_SEC
@@ -2857,7 +2861,11 @@ def _log_unreadable(row, exc: Exception) -> None:
 def _queued_pairs(row) -> Optional[list[list[str]]]:
     """The frontmatter of a queued task, or None (logged) when a damaged row cannot be read."""
     try:
-        return json.loads(row["frontmatter"])
+        pairs = json.loads(row["frontmatter"])
+        if not (isinstance(pairs, list) and all(
+                isinstance(p, list) and len(p) == 2 and all(isinstance(v, str) for v in p) for p in pairs)):
+            raise ValueError("the frontmatter is not a list of text pairs")
+        return pairs
     except (ValueError, TypeError) as exc:
         _log_unreadable(row, exc)
         return None
@@ -4696,14 +4704,17 @@ class Session(_ContinuationMixin):
             ineligible: set[str] = set()
             for row in rows:
                 task_id = row["id"]
+                pairs = _queued_pairs(row)
+                if pairs is None:
+                    ineligible.add(task_id)
+                    continue
                 if conn.execute("SELECT 1 FROM cancellation_requests WHERE task_id = ?",
                                 (task_id,)).fetchone():
                     _move(conn, task_id, "cancelled", "claim-next")
                     continue
                 if task_id in skipped:
                     continue
-                pairs = _queued_pairs(row)
-                if pairs is None or _eligibility(conn, row, pairs, moment, manual=False):
+                if _eligibility(conn, row, pairs, moment, manual=False):
                     ineligible.add(task_id)
                     if target == task_id:
                         target = None  # A deadline may have elapsed since drain-target selection.

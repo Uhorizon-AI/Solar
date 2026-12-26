@@ -125,12 +125,15 @@ def test_a_failed_copy_makes_the_other_processes_wait_too(ready, monkeypatch):
     calls = []
     real = solar_state.backup_now
     monkeypatch.setattr(solar_state, "backup_now", lambda *a: calls.append(1) or (_ for _ in ()).throw(OSError(28, "full")))
+    lock = solar_state.backup_dir(ready, "daily") / ".lock"
+    lock.parent.mkdir(parents=True, exist_ok=True)
+    lock.touch()
+    solar_state.os.utime(lock, (0, 0))                                # left by yesterday's copy
     for _ in range(3):
         monkeypatch.setattr(solar_state, "_backup_retry_at", {})      # a new process remembers nothing
         with session(ready):
             pass
     assert len(calls) == 1
-    lock = solar_state.backup_dir(ready, "daily") / ".lock"
     old = lock.stat().st_mtime - solar_state.BACKUP_RETRY_SEC - 1
     solar_state.os.utime(lock, (old, old))
     monkeypatch.setattr(solar_state, "backup_now", real)
@@ -139,11 +142,16 @@ def test_a_failed_copy_makes_the_other_processes_wait_too(ready, monkeypatch):
     assert len(list(lock.parent.glob("state-*.sqlite"))) == 1
 
 
-def test_damaged_task_data_does_not_stop_the_queue(ready):
+@pytest.mark.parametrize("damaged", ["{oops", "[[]]", "{}", "null", '[["provider", 5]]'])
+@pytest.mark.parametrize("cancelled", [False, True])
+def test_damaged_task_data_does_not_stop_the_queue(ready, damaged, cancelled):
     with session(ready, auto_backup=False) as s:
         s.task_create([("title", '"bad"'), ("priority", "high")], status="queued", task_id="bad")
         s.task_create([("title", '"good"')], status="queued", task_id="good")
-        s.conn.execute("UPDATE tasks SET frontmatter = '{oops' WHERE id = 'bad'")
+        s.conn.execute("UPDATE tasks SET frontmatter = ? WHERE id = 'bad'", (damaged,))
+        if cancelled:
+            s.conn.execute("INSERT INTO cancellation_requests (task_id, requested_at) "
+                           "VALUES ('bad', '2020-01-01T00:00:00Z')")
         s.conn.execute("INSERT INTO claim_waits (task_id, first_blocked_at, reason) "
                        "VALUES ('bad', '2020-01-01T00:00:00Z', 'exclusive_needs_idle')")
         assert {w["id"]: w["reason"] for w in s.queue_waits(now=NOON)}["bad"] == "task_unreadable"
