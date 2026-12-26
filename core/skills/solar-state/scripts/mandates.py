@@ -549,11 +549,12 @@ def cmd_revoke(args: argparse.Namespace) -> int:
         write_revoked()                        # inside the transaction: `activate` cannot write over it
         return {"ts": utc_now(), "event": "revoked", "name": args.name}
 
+    write_revoked()                            # at once: revoking never waits for the state
     try:
         with solar_state.session() as store:
             store.delegation_decide_append(path.stem, "events", decide)
     except STATE_ERRORS as exc:
-        write_revoked()                        # revoking never depends on the state
+        write_revoked()                        # again, in case an `activate` ended meanwhile
         print(f"warning: the mandate is revoked, but the event was not recorded: {exc}", file=sys.stderr)
     print(f"revoked {path}")
     return 0

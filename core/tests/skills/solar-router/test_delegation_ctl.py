@@ -504,6 +504,20 @@ class TestRuntimeLimits(DelegationCtlTestCase):
         self.assertIn("could not be recorded", err)
         self.assertEqual(events, [])
 
+    def test_a_revocation_does_not_wait_for_the_state(self):
+        from unittest import mock
+        import mandates
+        import solar_state
+        seen = []
+
+        def busy(*_args, **_kwargs):
+            seen.append((self.del_dir / "fixture-shadow.yaml").read_text(encoding="utf-8"))
+            raise solar_state.StateBusy("locked")
+
+        with mock.patch.object(solar_state.Session, "delegation_decide_append", busy):
+            self.assertEqual(mandates.cmd_revoke(SimpleNamespace(name="fixture-shadow")), 0)
+        self.assertIn("mode: revoked", seen[0])
+
     def test_a_revocation_during_the_activation_is_not_lost(self):
         """Before the activation takes the state, and while it holds it."""
         import mandates
