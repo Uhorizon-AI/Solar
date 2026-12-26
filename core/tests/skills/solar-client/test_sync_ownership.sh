@@ -84,8 +84,9 @@ assert_ok "refreshes a copy made before the record existed" \
 assert_ok "first sync says it left personal entries" grep -q "left unchanged" <<<"$first"
 
 # `solar client update` filters the sync output: the notice has to get through.
+mkdir -p "$TMP/update-logs"
 shown="$(bash -c 'source "$1"; solar_client_update_view "$2"' _ \
-  "$(dirname "$SYNC_SCRIPT")/client_lib.sh" "$TMP/view.log" <<<"$first")"
+  "$(dirname "$SYNC_SCRIPT")/client_lib.sh" "$TMP/update-logs/view.log" <<<"$first" || true)"
 assert_ok "update shows the notice too" grep -q "left unchanged" <<<"$shown"
 
 second="$(run_sync "$WS" "${IDES[@]}")"
