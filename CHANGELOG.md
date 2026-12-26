@@ -6,6 +6,9 @@ The format is based on Keep a Changelog.
 
 ## [Unreleased]
 
+### Fixed
+- mandates (#234): when the runtime state cannot be read, a mandate is refused with `runtime state unavailable`. Before, its events came back empty and a stop order was ignored
+
 ## [0.67.2] - 2026-12-25
 
 ### Fixed

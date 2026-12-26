@@ -52,6 +52,8 @@ Exit codes: `0` ok · `1` mandate not found · `2` refused (fail-closed).
   splitting a batch cannot bypass the daily cap.
 - Stop conditions are independent of cadence: three consecutive `failure` results or a
   `stop_requested` event block execution in any mode.
+- If the runtime state cannot be read, stop orders and limits are unknown: `check`,
+  `record-usage` and `activate` refuse with `runtime state unavailable`.
 - `activate` requires `--i-approve` (owner A2 formal) **and** at least one **valid**
   entry in `<runtime root>/delegations/<name>/shadow.jsonl`: JSON object with
   `mode: "shadow"`, `applied: false`, and `intended_action` ∈

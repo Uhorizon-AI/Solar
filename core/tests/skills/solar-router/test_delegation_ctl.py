@@ -334,6 +334,49 @@ class TestRuntimeLimits(DelegationCtlTestCase):
         )
         self.assertTrue(any("stop requested" in e for e in errors), errors)
 
+    def break_state(self, corrupt=True):
+        """The runtime database is gone, or it is there and cannot be read."""
+        import solar_state
+        for path in self.runtime.rglob("*.sqlite*"):
+            path.unlink()
+        if corrupt:
+            solar_state.db_path().write_bytes(b"not a database" * 200)
+
+    def test_unreadable_state_is_not_an_absent_stop(self):
+        self.write_events("fixture-active", {"ts": "2026-01-01T00:00:00Z", "event": "stop_requested"})
+        self.break_state(corrupt=False)
+        proc = self.cli("check", "fixture-active", "--action", "score", "--items", "1")
+        self.assertEqual(proc.returncode, 2, proc.stderr)
+        payload = self.payload(proc)
+        self.assertFalse(payload["ok"])
+        self.assertTrue(any("state unavailable" in e for e in payload["errors"]), payload)
+
+    def test_every_way_the_state_can_fail_refuses_execution(self):
+        import sqlite3
+        from unittest import mock
+        import solar_state
+        for error in (solar_state.StateUnavailable("gone"), solar_state.StateBusy("locked"),
+                      sqlite3.OperationalError("disk I/O error"), OSError(5, "I/O error")):
+            with self.subTest(error=str(error)), mock.patch.object(solar_state, "session", side_effect=error):
+                errors = delegation_ctl.validate_mandate(
+                    self.mandate(), for_execute=True, action="run", requested_items=1)
+                self.assertTrue(any("state unavailable" in e for e in errors), errors)
+                with self.assertRaises(type(error)):
+                    delegation_ctl.runtime_events("fixture-active")
+
+    def test_unreadable_state_refuses_a_reservation(self):
+        self.break_state()
+        proc = self.cli("record-usage", "fixture-active", "--action", "score", "--items", "1")
+        self.assertEqual(proc.returncode, 2, proc.stderr)
+        self.assertTrue(any("state unavailable" in e for e in self.payload(proc)["errors"]))
+
+    def test_unreadable_state_refuses_activation_and_says_why(self):
+        self.break_state()
+        proc = self.cli("activate", "fixture-shadow", "--i-approve")
+        self.assertEqual(proc.returncode, 2, proc.stderr)
+        self.assertTrue(any("state unavailable" in e for e in self.payload(proc)["errors"]))
+        self.assertIn("mode: shadow", (self.del_dir / "fixture-shadow.yaml").read_text(encoding="utf-8"))
+
     def test_daily_volume_rejects_batch_crossing_limit(self):
         today = datetime.now(timezone.utc).strftime("%Y-%m-%dT00:00:00Z")
         self.write_events(

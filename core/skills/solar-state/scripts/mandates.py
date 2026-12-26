@@ -11,6 +11,7 @@ import argparse
 import json
 import os
 import re
+import sqlite3
 import sys
 import uuid
 from datetime import datetime, timedelta, timezone
@@ -35,6 +36,10 @@ def workspace() -> Path:
         return Path(raw)
     found, _ = resolve_solar_paths()
     return found
+
+# What reading the events can raise. It is reported as an error of the mandate, never as "no events":
+# a stop order that cannot be read must not look like one that was never given.
+STATE_ERRORS = (solar_state.StateError, sqlite3.Error, OSError, ValueError)
 
 REQUIRED_FIELDS = (
     "name",
@@ -147,11 +152,8 @@ def valid_shadow_evidence(
     intended_action ∈ allowed_actions ∩ shadow_safe_actions.
     """
     safe = safe_actions if safe_actions is not None else set(DEFAULT_SHADOW_SAFE_ACTIONS)
-    try:
-        with solar_state.session() as store:
-            lines = store.delegation_events(stem, "shadow")
-    except solar_state.StateError:
-        return []
+    with solar_state.session() as store:
+        lines = store.delegation_events(stem, "shadow")
     valid: list[dict[str, Any]] = []
     for record in lines:
         if not isinstance(record, dict):
@@ -185,11 +187,9 @@ def _append(stem: str, stream: str, row: dict) -> None:
 
 
 def runtime_events(stem: str) -> list[dict[str, Any]]:
-    try:
-        with solar_state.session() as store:
-            return store.delegation_events(stem, "events")
-    except solar_state.StateError:
-        return []
+    """The recorded events. Raises when the state cannot be read (STATE_ERRORS)."""
+    with solar_state.session() as store:
+        return store.delegation_events(stem, "events")
 
 
 def list_block_items(text: str, key: str) -> set[str]:
@@ -279,7 +279,10 @@ def runtime_limit_errors(
     events: list[dict[str, Any]] | None = None,
 ) -> list[str]:
     errors: list[str] = []
-    runtime = events if events is not None else runtime_events(path.stem)
+    try:
+        runtime = events if events is not None else runtime_events(path.stem)
+    except STATE_ERRORS as exc:
+        return [f"runtime state unavailable, stop orders and limits cannot be checked: {exc}"]
     limit = max_items_per_day(text)
     # Volume caps apply to work that consumes quota (score/run/…), not to
     # shadow-safe probes (dry-run/validate/status).
@@ -380,7 +383,12 @@ def validate_mandate(
         if not allowed:
             allowed = list_block_items(text, "allowed_actions")
         safe = shadow_safe_actions(text)
-        if shadow_evidence_count(path.stem, allowed, safe) < 1:
+        try:
+            evidence = shadow_evidence_count(path.stem, allowed, safe)
+        except STATE_ERRORS as exc:
+            evidence = None
+            errors.append(f"runtime state unavailable, shadow evidence cannot be checked: {exc}")
+        if evidence is not None and evidence < 1:
             errors.append(
                 "no valid shadow evidence in shadow.jsonl — need JSON with "
                 "mode=shadow, applied=false, intended_action in "
