@@ -49,6 +49,8 @@ def test_schedule_sh_fails_on_an_invalid_time(ready):
         task = s.task_create([("title", '"t"')])
     done = subprocess.run(["bash", str(SCRIPTS / "schedule.sh"), task, "24:00"], capture_output=True, text=True)
     assert done.returncode != 0 and "Schedule updated" not in done.stdout and "24:00" in done.stderr
+    done = subprocess.run(["bash", str(SCRIPTS / "schedule.sh"), task, "12:00"], capture_output=True, text=True)
+    assert done.returncode == 0 and "Schedule updated" in done.stdout, done.stderr
 
 
 def test_a_stored_invalid_time_does_not_stop_the_queue(ready):

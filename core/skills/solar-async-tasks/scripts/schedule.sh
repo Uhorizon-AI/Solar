@@ -23,4 +23,4 @@ fi
 
 echo "Schedule updated: $TASK_ID"
 [[ -n "$STIME" ]] && echo "  scheduled_time: $STIME"
-[[ -n "$SDAYS" ]] && echo "  scheduled_weekdays: $SDAYS"
+if [[ -n "$SDAYS" ]]; then echo "  scheduled_weekdays: $SDAYS"; fi

@@ -968,7 +968,11 @@ class Supervisor:
         """Stop this execution's group, and nothing else. The loop notices the exit and finishes it."""
         ex.forced, ex.reason = True, reason
         log(f"stopping the group of {ex.task_id} ({reason})")
-        self._settle_provider_group(ex)                  # the command's own group first
+        try:
+            self._settle_provider_group(ex)              # the command's own group first
+        except (solar_state.StateError, sqlite3.Error, OSError):
+            ex.forced = False                            # nothing was stopped: the next pass tries again
+            raise
         kind, _ = lib.matches(ex.pid, ex.started)
         if kind == "alive":
             stop_group(ex.pgid, self.term_grace, self.kill_wait)

@@ -240,3 +240,30 @@ def test_a_database_error_does_not_end_the_supervisor(rig):
     sup = rig.build()
     sup._guarded(broken)
     assert sup.state_errors == 1
+
+
+def test_a_stop_that_could_not_read_the_state_is_tried_again(recovery, monkeypatch):
+    r = recovery
+    sup = r.build()
+    ex = mod.Execution("t", "tok", "w", pid=200, started="original")
+    ex.dispatched_epoch = 1000.0
+    sup.children["t"] = ex
+    fail = [True]
+
+    def task_get(task):
+        if ex.forced and fail:                            # only the read made while stopping it
+            fail.pop()
+            raise mod.sqlite3.OperationalError("disk I/O error")
+        return {"pid": 300}
+
+    @contextmanager
+    def session():
+        yield SimpleNamespace(task_get=task_get, cancellation_ids=lambda: [],
+                              reservations=lambda: [{"task_id": "t", "token": "tok"}])
+
+    monkeypatch.setattr(sup, "_session", session)
+    monkeypatch.setattr(sup, "_lease_expired", lambda row: True)
+    sup._guarded(sup._enforce)
+    assert not fail and r.stopped == []
+    sup._guarded(sup._enforce)
+    assert r.stopped == [300] and ex.reason == "lease_expired"
