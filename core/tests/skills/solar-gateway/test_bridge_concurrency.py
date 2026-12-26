@@ -236,3 +236,62 @@ def test_a_failure_that_cannot_be_reported_does_not_escape(telegram, monkeypatch
     bridge.WebhookHandler.process_telegram_async("k", _request("x"), "456")
     assert tried == [("456", bridge.FAILURE_REPLY)]
     assert "k" not in bridge._inflight_updates and "k" not in bridge._processed_updates
+
+
+def test_technical_detail_never_reaches_the_chat(monkeypatch, tmp_path):
+    ws = _load_ws(monkeypatch, tmp_path)
+    answer = ws._parse_router_stdout("", "Traceback: /private/path", _request("x"))
+    assert (answer["reply_text"], answer["error"]) == (ws.FAILURE_REPLY, "Traceback: /private/path")
+
+    def router(*_args):
+        raise RuntimeError("secret detail")
+
+    monkeypatch.setattr(ws, "call_router", router)
+    socket = FakeSocket(_request("x"))
+    asyncio.run(ws.handle_connection(socket))
+    assert (socket.sent[0]["reply_text"], socket.sent[0]["error"]) == (ws.FAILURE_REPLY, "secret detail")
+
+
+def test_the_router_does_not_start_with_too_little_time_left(monkeypatch, tmp_path):
+    ws = _load_ws(monkeypatch, tmp_path)
+    monkeypatch.setattr(ws, "n8n_sync_timeout_sec", lambda: 90)
+    monkeypatch.setattr(ws.subprocess, "Popen", lambda *_a, **_k: pytest.fail("the router started"))
+    answer = ws.call_router(dict(_request("x"), channel="n8n"), time.monotonic() + ws.N8N_MIN_START_SEC - 1)
+    assert (answer["error_code"], answer["not_started"]) == ("n8n_sync_timeout", True)
+
+
+def test_n8n_may_repeat_a_request_that_never_started(monkeypatch, tmp_path):
+    bridge = _load_bridge(monkeypatch, secret=SECRET, tmp_path=tmp_path)
+    outcomes = [{"status": "failed", "reply_text": "late", "not_started": True},
+                {"status": "success", "reply_text": "done"}]
+
+    async def solar(_payload):
+        return outcomes.pop(0)
+
+    monkeypatch.setattr(bridge, "request_solar", solar)
+    server, base = _start_server(bridge)
+    try:
+        texts = [_http_json("POST", f"{base}/webhook/n8n", _n8n_body(), _bearer())[1]["reply_text"] for _ in range(3)]
+    finally:
+        server.shutdown()
+    assert texts == ["late", "done", "done"]
+
+
+def test_n8n_gets_a_text_when_the_state_cannot_be_read(monkeypatch, tmp_path):
+    bridge = _load_bridge(monkeypatch, secret=SECRET, tmp_path=tmp_path)
+
+    def unreadable(_rid):
+        raise OSError(5, "I/O error")
+
+    async def solar(_payload):
+        pytest.fail("it may already have a task")
+
+    monkeypatch.setattr(bridge, "find_task_for_origin_request", unreadable)
+    monkeypatch.setattr(bridge, "request_solar", solar)
+    server, base = _start_server(bridge)
+    try:
+        status, body = _http_json("POST", f"{base}/webhook/n8n", _n8n_body(), _bearer())
+    finally:
+        server.shutdown()
+    assert (status, body["status"], body["reply_text"], body["error"]) == (
+        200, "failed", bridge.FAILURE_REPLY, "state_unavailable")

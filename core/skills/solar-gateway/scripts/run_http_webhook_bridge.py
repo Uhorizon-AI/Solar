@@ -806,7 +806,24 @@ class WebhookHandler(BaseHTTPRequestHandler):
                             self.write_n8n_json(HTTPStatus.OK, body, rid)
                             return
 
-                    correlated = find_task_for_origin_request(rid)
+                    try:
+                        correlated = find_task_for_origin_request(rid)
+                    except Exception as exc:
+                        # Without the state nobody knows if this request already created a task: not
+                        # routed, and not stored, so it may be sent again.
+                        print(f"[http-bridge] n8n state unavailable ({rid}): {exc}", flush=True)
+                        self.write_json(
+                            HTTPStatus.OK,
+                            {
+                                "status": "failed",
+                                "request_id": rid,
+                                "bridge": BRIDGE_NAME,
+                                "route": self.path.split("?", 1)[0],
+                                "reply_text": FAILURE_REPLY,
+                                "error": "state_unavailable",
+                            },
+                        )
+                        return
                     if correlated:
                         from_ack = {
                             "status": "success",
@@ -853,6 +870,8 @@ class WebhookHandler(BaseHTTPRequestHandler):
                         print(f"[http-bridge] n8n request failed ({rid}): {exc}", flush=True)
                         response = {"status": "failed", "request_id": rid, "error": str(exc)}
                         ledger_id = None         # not an answer: the same request may be sent again
+                    if response.get("not_started"):
+                        ledger_id = None
                     if response.get("status") == "failed" and not response.get("reply_text"):
                         response["reply_text"] = FAILURE_REPLY      # n8n sends this field to the chat
                     body = {

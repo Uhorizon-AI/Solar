@@ -75,6 +75,9 @@ def n8n_sync_timeout_sec() -> int:
 
 
 N8N_SYNC_TIMEOUT_REPLY = "I couldn't answer in time. Please try again."
+FAILURE_REPLY = "Something went wrong and I could not answer your message. Please try again."
+# With less time than this the router would start, maybe act, and be cut before it answers.
+N8N_MIN_START_SEC = 10
 
 
 def _failed_router_result(
@@ -105,6 +108,11 @@ def _n8n_timeout_result(payload: Dict[str, Any]) -> Dict[str, Any]:
     )
 
 
+def _n8n_not_started_result(payload: Dict[str, Any]) -> Dict[str, Any]:
+    """The time went by waiting for a turn. Nothing ran, so the same request may be sent again."""
+    return {**_n8n_timeout_result(payload), "not_started": True}
+
+
 def _parse_router_stdout(stdout: str, stderr: str, payload: Dict[str, Any]) -> Dict[str, Any]:
     text = (stdout or "").strip()
     if text:
@@ -113,7 +121,7 @@ def _parse_router_stdout(stdout: str, stderr: str, payload: Dict[str, Any]) -> D
         except json.JSONDecodeError:
             pass
     error_msg = (stderr or "").strip() or text or "router failed with no output"
-    return _failed_router_result(payload, error_msg)
+    return _failed_router_result(payload, error_msg, reply_text=FAILURE_REPLY)
 
 
 def call_router(payload: Dict[str, Any], deadline: Optional[float] = None) -> Dict[str, Any]:
@@ -123,7 +131,7 @@ def call_router(payload: Dict[str, Any], deadline: Optional[float] = None) -> Di
 
     channel=n8n uses a dedicated process group and a 90s budget. On timeout
     that pgid is killed (not the WebSocket server's). `deadline` (monotonic) counts
-    the time already spent waiting for a turn; past it the router never starts.
+    the time already spent waiting for a turn; with too little left the router never starts.
     """
     router_payload = {
         "request_id": payload.get("request_id", "n/a"),
@@ -142,9 +150,10 @@ def call_router(payload: Dict[str, Any], deadline: Optional[float] = None) -> Di
     channel = str(router_payload.get("channel") or "").strip().lower()
 
     if channel == "n8n":
-        timeout = n8n_sync_timeout_sec() if deadline is None else deadline - time.monotonic()
-        if timeout <= 0:
-            return _n8n_timeout_result(payload)
+        budget = n8n_sync_timeout_sec()
+        timeout = budget if deadline is None else deadline - time.monotonic()
+        if timeout < min(N8N_MIN_START_SEC, budget / 3):
+            return _n8n_not_started_result(payload)
         proc = subprocess.Popen(
             cmd,
             stdin=subprocess.PIPE,
@@ -203,7 +212,7 @@ async def route(payload: Dict[str, Any]) -> Dict[str, Any]:
     try:
         await asyncio.wait_for(turn.acquire(), budget)
     except asyncio.TimeoutError:
-        return _n8n_timeout_result(payload)
+        return _n8n_not_started_result(payload)
     try:
         return await asyncio.to_thread(call_router, payload, deadline)
     finally:
@@ -250,10 +259,10 @@ async def handle_connection(websocket) -> None:
                 "request_id": request_id,
                 "status": "failed",
                 "provider_used": None,
-                "reply_text": str(exc) or "bridge error",
+                "reply_text": FAILURE_REPLY,      # it reaches the chat: the detail goes in `error`
                 "decision": {"kind": "direct_reply", "task_id": None, "priority_suggested": None},
                 "error_code": "bridge_error",
-                "error": str(exc),
+                "error": str(exc) or type(exc).__name__,
             }
 
         await websocket.send(json.dumps(response))
