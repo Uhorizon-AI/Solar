@@ -98,6 +98,10 @@ find_browser_binary() {
 
 # The helper itself, not a client or a log viewer that names the package in its arguments.
 HELPER_AWK='
+  # The process that adopts what a gone client leaves: the init of the system or of the user.
+  function is_init(pid, c) {
+    return (pid == 1 && c ~ /^([^ ]*\/)?(launchd|init|systemd)( |$)/) || c ~ /^([^ ]*\/)?systemd --user( |$)/
+  }
   function is_helper(c,    pkg) {
     sub(/^([^ ]*\/)?(sh|bash|dash|zsh) -c +(exec +)?/, "", c)
     pkg = "(-[^ ]+ +)*chrome-devtools-mcp([@ ]|$)"
@@ -111,10 +115,10 @@ HELPER_AWK='
 # A service (systemd-run and the like) is a child of systemd from the start: its parent does not
 # say that its client is gone, and systemd ends what the service leaves.
 in_service() {
-  local unit
-  unit="$(cat "/proc/$1/cgroup" 2>/dev/null)" || return 1
-  unit="${unit##*/}"
-  [[ "$unit" == *.service && "$unit" != user@* ]]
+  local groups
+  # Any line (cgroup v1 has several) and any level: a service may have groups of its own below it.
+  groups="$(cat "/proc/$1/cgroup" 2>/dev/null)" || return 1
+  printf '%s\n' "$groups" | sed 's|/user@[^/]*\.service||g' | grep -Eq '\.service(/|$)'
 }
 
 # Ends DevTools MCP helpers above the threshold, oldest first, and only those whose client is gone.
@@ -146,8 +150,7 @@ cleanup_excess_browser_mcp_processes() {
     {
       pid = $1; parent[pid] = $2; secs[pid] = etime_to_secs($3)
       $1 = $2 = $3 = ""; sub(/^ +/, "")
-      if (pid == 1 && $0 ~ /^([^ ]*\/)?(launchd|init|systemd)( |$)/) init[pid] = 1
-      if ($0 ~ /^([^ ]*\/)?systemd --user( |$)/) init[pid] = 1
+      if (is_init(pid, $0)) init[pid] = 1
       if (is_helper($0)) { helper[pid] = $0; total++ }
     }
     END {
@@ -179,22 +182,34 @@ cleanup_excess_browser_mcp_processes() {
 # Sessions, not processes: npm exec, the server and its watchdog are one. Anything else that names
 # the package counts too, so an unknown way to start it is never taken for nobody. The caller's own
 # session, the one whose client is also an ancestor of this script, is not counted, but only one can
-# be: a client may hold several. Fails without ps.
+# be: a client may hold several. Neither is a helper whose client is gone. Fails without ps.
 count_other_browser_mcp_sessions() {
-  local table
+  local table sessions pid others=0
   table="$(ps -axo pid=,ppid=,command= 2>/dev/null)" || return 1
-  printf '%s\n' "$table" | LC_ALL=C awk -v self="$$" "$HELPER_AWK"'
-    { up[$1] = $2 }
-    index($0, "chrome-devtools-mcp") {
-      pid = $1; parent[pid] = $2; $1 = $2 = ""; sub(/^ +/, "")
+  sessions="$(printf '%s\n' "$table" | LC_ALL=C awk -v self="$$" "$HELPER_AWK"'
+    {
+      pid = $1; up[pid] = $2; $1 = $2 = ""; sub(/^ +/, "")
+      if (is_init(pid, $0)) init[pid] = 1
+      if (index($0, "chrome-devtools-mcp")) parent[pid] = up[pid]
       if (is_helper($0)) helper[pid] = 1
     }
     END {
       for (hops = 0; self > 1 && hops < 100; hops++) { mine[self] = 1; self = up[self] + 0 }
-      for (pid in parent) if (!(parent[pid] in helper)) { c++; if (parent[pid] in mine) own = 1 }
-      print c - own + 0
+      for (pid in parent) {
+        if (parent[pid] in helper) continue
+        if ((pid in helper) && (parent[pid] in init)) print "orphan", pid
+        else if (parent[pid] in mine && !own++) continue
+        else print "other", pid
+      }
     }
-  '
+  ')"
+  local kind
+  while read -r kind pid; do
+    [[ -n "$kind" ]] || continue
+    [[ "$kind" == "other" ]] || in_service "$pid" || continue
+    others=$((others + 1))
+  done <<<"$sessions"
+  echo "$others"
 }
 
 list_daemon_pids() {

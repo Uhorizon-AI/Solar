@@ -31,7 +31,7 @@ kill() {
 }
 cat() {   # /proc/<pid>/cgroup of a process started with systemd-run
   case "$*" in
-    "/proc/${TRANSIENT:-none}/cgroup") echo "0::/user.slice/user@1000.service/app.slice/my-browser-mcp.service" ;;
+    "/proc/${TRANSIENT:-none}/cgroup") printf '%b' "${CGROUP:-0::/user.slice/user@1000.service/app.slice/my-browser-mcp.service}" ;;
     "/proc/302/cgroup") echo "0::/user.slice/user@1000.service/init.scope" ;;
     /proc/*) return 1 ;;
     *) command cat "$@" ;;
@@ -146,7 +146,17 @@ check "a helper started with systemd-run is kept, its client may be connected" 0
 301 50 02:00:00 npm exec chrome-devtools-mcp@latest
 302 50 01:00:00 npm exec chrome-devtools-mcp@latest
 T
-unset TRANSIENT
+for CGROUP in '0::/user.slice/user@1000.service/app.slice/my.service/worker' \
+  '5:cpu:/\n1:name=systemd:/user.slice/user@1000.service/my.service\n0::/'; do
+  export CGROUP
+  check "the same with ${CGROUP%%:*} groups" 0 "302" <<'T'
+1 0 09-00:00:00 /sbin/init
+50 1 09-00:00:00 /usr/lib/systemd/systemd --user
+301 50 02:00:00 npm exec chrome-devtools-mcp@latest
+302 50 01:00:00 npm exec chrome-devtools-mcp@latest
+T
+done
+unset TRANSIENT CGROUP
 
 export PS_LATER="$TMP/later"
 printf '301 1 00:01 /usr/bin/other\n302 1 01:00:00 chrome-devtools-mcp\n' >"$PS_LATER"
@@ -195,6 +205,22 @@ stop "the browser stops when nobody uses it" 0 <<'T'
 1 0 09-00:00:00 /sbin/launchd
 SELF 1 00:01 bash ensure_browser.sh --stop
 T
+
+stop "a helper whose client is gone does not keep the browser" 0 <<'T'
+1 0 09-00:00:00 /sbin/launchd
+301 1 02:00:00 npm exec chrome-devtools-mcp@latest
+302 301 02:00:00 chrome-devtools-mcp
+SELF 1 00:01 bash ensure_browser.sh --stop
+T
+
+export TRANSIENT=301
+stop "a helper that is a service does, its client may be connected" 1 <<'T'
+1 0 09-00:00:00 /sbin/init
+50 1 09-00:00:00 /usr/lib/systemd/systemd --user
+301 50 02:00:00 npm exec chrome-devtools-mcp@latest
+SELF 1 00:01 bash ensure_browser.sh --stop
+T
+unset TRANSIENT
 
 stop "the browser is kept for a single session of someone else" 1 <<'T'
 1 0 09-00:00:00 /sbin/launchd
