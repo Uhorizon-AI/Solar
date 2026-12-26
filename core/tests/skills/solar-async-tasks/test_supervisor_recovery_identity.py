@@ -180,3 +180,56 @@ def test_foreign_or_unproven_provider_group_remains_blocked(recovery, kind, epoc
     sup._examine(r.row, r.record, startup=True)
     assert r.stopped == [] and r.failed == []
     assert sup.blocked["lost"]["reason"] == "group_uncertain"
+
+
+# ---------------------------------------------------------------------------
+# Issue #233: a machine that slept, or a clock that was set, is not a lost lease
+# ---------------------------------------------------------------------------
+
+@pytest.fixture
+def napping(rig, monkeypatch):
+    clock = {"wall": 1_000_000.0, "mono": 500.0}
+    monkeypatch.setattr(mod.time, "time", lambda: clock["wall"])
+    monkeypatch.setattr(mod.time, "monotonic", lambda: clock["mono"])
+    sup = rig.build()
+
+    def passes(seconds, asleep=0.0):
+        clock["wall"] += seconds + asleep
+        clock["mono"] += seconds
+        sup._note_clock()
+
+    return SimpleNamespace(sup=sup, clock=clock, passes=passes,
+                           lease=lambda at: dict(lease_expires_at=mod.lib.iso(at)))
+
+
+def test_a_lease_gets_one_heartbeat_after_the_machine_wakes(napping):
+    napping.passes(0.1)
+    lease = napping.lease(napping.clock["wall"] + 290)
+    napping.passes(0.1, asleep=3600)
+    assert not napping.sup._lease_expired(lease), "the executor had no chance to renew it"
+    for _ in range(int(napping.sup.lease_grace) + 1):
+        napping.passes(1.0)
+    assert napping.sup._lease_expired(lease), "a lease nobody renewed after the grace still expires"
+
+
+def test_a_sleep_in_the_middle_of_a_pass_is_seen_too(napping):
+    napping.passes(0.1)
+    lease = napping.lease(napping.clock["wall"] + 290)
+    napping.clock["wall"] += 3600                         # after the loop looked at the clock
+    assert not napping.sup._lease_expired(lease)
+
+
+def test_without_a_jump_a_lease_expires_at_once(napping):
+    napping.passes(0.1)
+    lease = napping.lease(napping.clock["wall"] + 2)
+    for _ in range(4):
+        napping.passes(1.0)
+    assert napping.sup._lease_expired(lease)
+
+
+def test_a_database_error_does_not_end_the_supervisor(rig):
+    def broken():
+        raise mod.sqlite3.OperationalError("database or disk is full")
+    sup = rig.build()
+    sup._guarded(broken)
+    assert sup.state_errors == 1

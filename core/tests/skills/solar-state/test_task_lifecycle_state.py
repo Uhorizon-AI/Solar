@@ -227,7 +227,12 @@ def test_an_invalid_time_is_refused_and_does_not_block_the_next_task(ready, bad)
     now = utc(2027, 4, 2, 12, 0)
     assert solar_state.latest_recurring_occurrence(bad, None, "UTC", now.timestamp()) is None
     with solar_state.session() as store:
-        broken = _daily(store, bad, "UTC")
+        with pytest.raises(solar_state.FormatError):
+            _daily(store, bad, "UTC")
+        # A task saved before times were checked may still carry it.
+        with pytest.MonkeyPatch.context() as older:
+            older.setattr(solar_state, "_check_field", lambda key, value: None)
+            broken = _daily(store, bad, "UTC")
         good = _daily(store, "12:00", "UTC")
         pairs = store.task_get(broken)["frontmatter"]
         assert solar_state._recurring_ready(pairs, now.timestamp()) == "recurring_without_schedule"

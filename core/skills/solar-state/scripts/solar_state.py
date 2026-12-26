@@ -833,12 +833,21 @@ def _backup_to(conn: sqlite3.Connection, folder: Path, name: str) -> Path:
     folder.mkdir(parents=True, exist_ok=True)
     final = folder / name
     tmp = folder / f".{name}.partial"
-    dest = sqlite3.connect(str(tmp))
     try:
-        conn.backup(dest)
-    finally:
-        dest.close()
-    os.replace(tmp, final)
+        dest = sqlite3.connect(str(tmp))
+        try:
+            conn.backup(dest)
+        finally:
+            dest.close()
+        os.replace(tmp, final)
+    except BaseException:
+        # A partial copy left behind on a full disk would make the next attempt fail too.
+        for leftover in (tmp, folder / f"{tmp.name}-journal"):
+            try:
+                leftover.unlink(missing_ok=True)
+            except OSError:
+                pass
+        raise
     return final
 
 
@@ -873,6 +882,26 @@ def backup_if_due(conn: sqlite3.Connection, root=None,
         if time.time() - newest < max_age:
             return None
         return backup_now(conn, root, "daily")
+
+
+# After a failed daily copy this process waits before it tries again: sessions open many
+# times a second and each attempt copies the whole base.
+BACKUP_RETRY_SEC = 600.0
+_backup_retry_at: dict[str, float] = {}
+
+
+def _daily_backup(conn: sqlite3.Connection, base: Path) -> None:
+    """The daily copy of a session. A copy that fails is a warning: the state itself is fine."""
+    key = str(base)
+    if time.monotonic() < _backup_retry_at.get(key, 0.0):
+        return
+    try:
+        backup_if_due(conn, base)
+        _backup_retry_at.pop(key, None)
+    except (OSError, sqlite3.Error) as exc:
+        _backup_retry_at[key] = time.monotonic() + BACKUP_RETRY_SEC
+        _LOG.warning("daily_backup_failed folder=%s error=%s: the session continues without today's copy",
+                     backup_dir(base, "daily"), exc)
 
 
 def inspect_backup(path: os.PathLike[str] | str) -> dict:
@@ -958,6 +987,10 @@ def _check_field(key: str, value: str) -> None:
         raise FormatError(f"frontmatter key {key!r} is not a valid key")
     if "\n" in value or "\r" in value:
         raise FormatError(f"value for {key!r} spans lines; import the document instead")
+    if key == "scheduled_time":
+        stamp = (value_of(f" {value}") or "").strip()
+        if stamp not in ("", "now") and not _STORED_CLOCK.fullmatch(stamp):
+            raise FormatError(f"scheduled_time {stamp!r} is not a time from 00:00 to 23:59")
 
 
 def _strip_execution_error(body: str, *, title: Optional[str],
@@ -1062,13 +1095,15 @@ def _epoch(text: str) -> float:
 
 
 def _clock_minutes(stamp: str) -> Optional[int]:
+    """Minutes since midnight, or None for anything that is not a time of the day (`24:00`)."""
     parts = stamp.split(":")
     if len(parts) < 2:
         return None
     try:
-        return int(parts[0]) * 60 + int(parts[1])
+        hour, minute = int(parts[0]), int(parts[1])
     except ValueError:
         return None
+    return hour * 60 + minute if 0 <= hour < 24 and 0 <= minute < 60 else None
 
 
 def wall_clock_instants(local: datetime, zone) -> list[datetime]:
@@ -2789,6 +2824,23 @@ def _task_input_pending(conn, task_id: str) -> bool:
 
 def _eligibility(conn, row, pairs: list[list[str]], moment: datetime, *, manual: bool,
                  record: bool = True) -> Optional[str]:
+    """`_task_eligibility`, where a task whose stored values cannot be read is not eligible instead
+    of ending the pass for every other task."""
+    try:
+        return _task_eligibility(conn, row, pairs, moment, manual=manual, record=record)
+    except (ValueError, TypeError, KeyError, AttributeError, OverflowError) as exc:
+        seen = (row["id"], row["row_version"])
+        if seen not in _unreadable_logged:
+            _unreadable_logged.add(seen)
+            _LOG.warning("task_unreadable task=%s error=%s: %s", row["id"], type(exc).__name__, exc)
+        return "task_unreadable"
+
+
+_unreadable_logged: set = set()       # (task, row_version) already logged by this process
+
+
+def _task_eligibility(conn, row, pairs: list[list[str]], moment: datetime, *, manual: bool,
+                      record: bool = True) -> Optional[str]:
     """Why a queued task cannot be claimed for reasons of its own, or None.
 
     The worker's selection rules (the schedule window and the occurrence a recurring task already ran) are not
@@ -2819,7 +2871,10 @@ def _eligibility(conn, row, pairs: list[list[str]], moment: datetime, *, manual:
             not_ready = _recurring_ready(pairs, moment.timestamp())
             if not_ready:
                 return not_ready
-            if not scheduled_now(_field(pairs, "scheduled_time"), _field(pairs, "scheduled_weekdays"),
+            stamp = (_field(pairs, "scheduled_time") or "").strip()
+            if stamp not in ("", "now") and _clock_minutes(stamp) is None:
+                return "schedule_invalid"             # saved before times were checked
+            if not scheduled_now(stamp, _field(pairs, "scheduled_weekdays"),
                                  moment, _field(pairs, "scheduled_timezone"),
                                  recurring=str(_field(pairs, "recurring") or "").lower() == "true"):
                 return "outside_schedule"
@@ -5918,7 +5973,7 @@ def _open_ready(base: Path, auto_backup: bool) -> Session:
                 f"state schema v{version}, this code speaks v{SCHEMA_VERSION}: "
                 "the schema migration has not run")
         if auto_backup:
-            backup_if_due(conn, base)
+            _daily_backup(conn, base)
         return Session(conn, base)
     except Exception:
         conn.close()
