@@ -26,6 +26,7 @@ def terminate_group(proc, grace=0.5):
 
 def run_managed(argv, *, input=None, timeout=300, cancelled=lambda: False,
                 on_start=lambda pid: None, cwd=None, env=None):
+    # Nothing runs yet, so not being able to ask raises here: a run is not started blindly.
     if cancelled():
         raise ProcessCancelled()
     proc = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE,

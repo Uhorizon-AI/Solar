@@ -265,5 +265,19 @@ def test_a_stop_that_could_not_read_the_state_is_tried_again(recovery, monkeypat
     monkeypatch.setattr(sup, "_lease_expired", lambda row: True)
     sup._guarded(sup._enforce)
     assert not fail and r.stopped == []
+    assert ex.reason is None, "nobody stopped it yet"
     sup._guarded(sup._enforce)
     assert r.stopped == [300] and ex.reason == "lease_expired"
+
+
+def test_an_execution_adopted_at_start_gets_one_heartbeat(rig, monkeypatch):
+    sup = rig.build()
+    monkeypatch.setattr(sup, "acquire", lambda: True)
+    monkeypatch.setattr(sup, "_recover_holds", lambda previous: None)
+    monkeypatch.setattr(sup, "_sweep", lambda startup=False: sup.children.update(
+        t=mod.Execution("t", "tok", "w", pid=200, started="original", adopted=True)))
+    assert sup.start() == 0
+    lease = {"lease_expires_at": mod.lib.iso(mod.time.time() - 60)}
+    assert not sup._lease_expired(lease), "the machine may have slept before this supervisor existed"
+    sup._grace_until = 0.0
+    assert sup._lease_expired(lease)

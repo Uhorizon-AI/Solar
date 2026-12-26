@@ -884,8 +884,9 @@ def backup_if_due(conn: sqlite3.Connection, root=None,
         return backup_now(conn, root, "daily")
 
 
-# After a failed daily copy this process waits before it tries again: sessions open many
-# times a second and each attempt copies the whole base.
+# After a failed daily copy there is a wait before the next try: sessions open many times a second
+# and each attempt copies the whole base. The time of the lock file tells the other processes, and
+# setting it needs no space on a full disk; without it the wait is only this process's.
 BACKUP_RETRY_SEC = 600.0
 _backup_retry_at: dict[str, float] = {}
 
@@ -895,11 +896,21 @@ def _daily_backup(conn: sqlite3.Connection, base: Path) -> None:
     key = str(base)
     if time.monotonic() < _backup_retry_at.get(key, 0.0):
         return
+    lock = backup_dir(base, "daily") / ".lock"
+    try:
+        if 0 <= time.time() - lock.stat().st_mtime < BACKUP_RETRY_SEC:
+            return
+    except OSError:
+        pass
     try:
         backup_if_due(conn, base)
         _backup_retry_at.pop(key, None)
     except (OSError, sqlite3.Error) as exc:
         _backup_retry_at[key] = time.monotonic() + BACKUP_RETRY_SEC
+        try:
+            os.utime(lock)
+        except OSError:
+            pass
         _LOG.warning("daily_backup_failed folder=%s error=%s: the session continues without today's copy",
                      backup_dir(base, "daily"), exc)
 
@@ -2829,14 +2840,27 @@ def _eligibility(conn, row, pairs: list[list[str]], moment: datetime, *, manual:
     try:
         return _task_eligibility(conn, row, pairs, moment, manual=manual, record=record)
     except (ValueError, TypeError, KeyError, AttributeError, OverflowError) as exc:
-        seen = (row["id"], row["row_version"])
-        if seen not in _unreadable_logged:
-            _unreadable_logged.add(seen)
-            _LOG.warning("task_unreadable task=%s error=%s: %s", row["id"], type(exc).__name__, exc)
+        _log_unreadable(row, exc)
         return "task_unreadable"
 
 
 _unreadable_logged: set = set()       # (task, row_version) already logged by this process
+
+
+def _log_unreadable(row, exc: Exception) -> None:
+    seen = (row["id"], row["row_version"])
+    if seen not in _unreadable_logged:
+        _unreadable_logged.add(seen)
+        _LOG.warning("task_unreadable task=%s error=%s: %s", row["id"], type(exc).__name__, exc)
+
+
+def _queued_pairs(row) -> Optional[list[list[str]]]:
+    """The frontmatter of a queued task, or None (logged) when a damaged row cannot be read."""
+    try:
+        return json.loads(row["frontmatter"])
+    except (ValueError, TypeError) as exc:
+        _log_unreadable(row, exc)
+        return None
 
 
 def _task_eligibility(conn, row, pairs: list[list[str]], moment: datetime, *, manual: bool,
@@ -2910,7 +2934,9 @@ def _drain_target(conn, policy: dict, moment: datetime, exclude: Optional[str] =
             continue
         if now_epoch - _epoch(waits[row["id"]]["first_blocked_at"]) < policy["exclusive_wait_seconds"]:
             continue
-        pairs = json.loads(row["frontmatter"])
+        pairs = _queued_pairs(row)
+        if pairs is None:
+            continue
         if _access_of(pairs, profiles=policy["enabled_reader_profiles"]).exclusive and _eligibility(conn, row, pairs, moment, manual=False, record=False) is None:
             return row["id"]
     return None
@@ -4507,7 +4533,9 @@ class Session(_ContinuationMixin):
                 return dict(claimed=False, reason="not_queued")
             if maintenance_state(self.root) is not None:
                 return dict(claimed=False, reason="maintenance")
-            pairs = json.loads(row["frontmatter"])
+            pairs = _queued_pairs(row)
+            if pairs is None:
+                return dict(claimed=False, reason="task_unreadable")
             moment = now or datetime.now()
             reason = _eligibility(conn, row, pairs, moment, manual=True)
             if reason:
@@ -4674,8 +4702,8 @@ class Session(_ContinuationMixin):
                     continue
                 if task_id in skipped:
                     continue
-                pairs = json.loads(row["frontmatter"])
-                if _eligibility(conn, row, pairs, moment, manual=False):
+                pairs = _queued_pairs(row)
+                if pairs is None or _eligibility(conn, row, pairs, moment, manual=False):
                     ineligible.add(task_id)
                     if target == task_id:
                         target = None  # A deadline may have elapsed since drain-target selection.
@@ -5203,7 +5231,10 @@ class Session(_ContinuationMixin):
         out = []
         for row in rows:
             task_id = row["id"]
-            pairs = json.loads(row["frontmatter"])
+            pairs = _queued_pairs(row)
+            if pairs is None:
+                out.append(dict(id=task_id, reason="task_unreadable"))
+                continue
             # The claim's own rules (cancellation, dependencies, recurrence, schedule, approval,
             # provenance, access), without recording anything: a change to a claim criterion
             # changes this answer with it.

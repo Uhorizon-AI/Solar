@@ -343,6 +343,10 @@ class Supervisor:
         finally:
             # Only now, with the sweep done and the holds judged, are they replaced together.
             self._carried_holds = None
+        if self.children:
+            # The machine may have slept before this supervisor existed: an adopted execution gets the
+            # time of one heartbeat before its lease can expire.
+            self._grace_until = time.monotonic() + self.lease_grace
         self.reconciled, self.reconciled_at, self.state = True, time.time(), "ready"
         self._save_records()
         self.publish(durable=True)
@@ -971,7 +975,7 @@ class Supervisor:
         try:
             self._settle_provider_group(ex)              # the command's own group first
         except (solar_state.StateError, sqlite3.Error, OSError):
-            ex.forced = False                            # nothing was stopped: the next pass tries again
+            ex.forced, ex.reason = False, None           # nothing was stopped: the next pass tries again
             raise
         kind, _ = lib.matches(ex.pid, ex.started)
         if kind == "alive":

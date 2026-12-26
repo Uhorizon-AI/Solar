@@ -7,9 +7,9 @@ The format is based on Keep a Changelog.
 ## [Unreleased]
 
 ### Fixed
-- tasks (#233): a time outside 00:00-23:59 is refused when it is saved, and a task that already has one (or cannot be read) stays queued with its reason instead of stopping the supervisor
-- state (#233): a daily backup that fails is a warning, retried by the same process after 10 minutes; sessions and the supervisor go on. A failed copy leaves no partial file
-- tasks (#233): a run is no longer stopped because its cancellation could not be checked, nor because the machine slept: after a clock jump each lease gets one heartbeat before it can expire
+- tasks (#233, #240): a time outside 00:00-23:59 is refused when it is saved, and a task that already has one (or cannot be read, even with damaged data) stays queued with its reason instead of stopping the supervisor
+- state (#233, #240): a daily backup that fails is a warning, retried by any process after 10 minutes; sessions and the supervisor go on. A failed copy leaves no partial file
+- tasks (#233): a run is no longer stopped because its cancellation could not be checked, nor because the machine slept: after a clock jump, or when a new supervisor adopts it, each lease gets one heartbeat before it can expire
 
 ## [0.67.2] - 2026-12-25
 
