@@ -227,6 +227,13 @@ def test_without_a_jump_a_lease_expires_at_once(napping):
     assert napping.sup._lease_expired(lease)
 
 
+def test_a_slow_pass_is_not_a_clock_jump(napping):
+    napping.passes(0.1)
+    lease = napping.lease(napping.clock["wall"] + 2)
+    napping.passes(60.0)                                  # a hook that hung: the machine never slept
+    assert napping.sup._lease_expired(lease)
+
+
 def test_a_database_error_does_not_end_the_supervisor(rig):
     def broken():
         raise mod.sqlite3.OperationalError("database or disk is full")

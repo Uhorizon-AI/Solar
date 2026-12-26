@@ -189,8 +189,8 @@ SOLAR_STATE_ALLOW_CUTOVER=1 python3 scripts/solar_state_cutover.py rollback
 - Before each schema migration: `state-backups/pre-migration/`, never rotated.
 - Daily: `state-backups/daily/`, 7 kept. Taken when a session opens and the
   newest copy is older than 24 h, so it does not depend on the orchestrator.
-  A copy that fails is a warning in the log, retried after 10 minutes; the session
-  goes on without it.
+  A copy that fails is a warning in the log, and the same process retries it after
+  10 minutes; the session goes on without it.
 - `inspect_backup(path)` opens a copy read-only and reports schema, integrity
   and counts.
 

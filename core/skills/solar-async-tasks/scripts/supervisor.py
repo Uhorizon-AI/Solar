@@ -47,7 +47,7 @@ HOOK_TIMEOUT = 60.0             # a pre-start hook's deadline unless the task se
 MAX_START_FAILURES = 3          # an executor that never took its execution, this many times in a row
 MAX_PER_PASS = 16               # claims in one pass: the policy decides how many fit, this only bounds a pass
 WAITING_SHOWN = 20
-CLOCK_JUMP_SECONDS = 10.0        # wall time in one loop pass that only a sleep or a clock change explains
+CLOCK_JUMP_SECONDS = 10.0        # wall time beyond the time the process ran: a sleep or a clock change
 
 
 def log(message: str) -> None:
@@ -151,7 +151,7 @@ class Supervisor:
         self.cooldown_seconds = cooldown if cooldown is not None else _seconds("SOLAR_SUPERVISOR_COOLDOWN", 30.0, 0.1, 600.0)
         # An executor renews its lease every SOLAR_TASK_HEARTBEAT_SECONDS; the rest is room to write it.
         self.lease_grace = _seconds("SOLAR_TASK_HEARTBEAT_SECONDS", 30.0, 0.1, 600.0) + 10.0
-        self._last_wall: Optional[float] = None      # wall clock at the previous pass of the loop
+        self._last_clocks: Optional[tuple] = None    # (wall, monotonic) when the loop last looked
         self._grace_until = 0.0                      # monotonic; no lease expires before it
         self.install_signals = install_signals
         self.worker = f"supervisor-{os.getpid()}"
@@ -1017,14 +1017,17 @@ class Supervisor:
         return not still_reserved
 
     def _note_clock(self) -> None:
-        """The loop passes several times a second. A wall clock that moved far more than that means the
-        machine slept or the clock was set: leases look expired although their executors had no chance to
-        renew them, so each gets the time of one heartbeat first."""
-        wall, previous = time.time(), self._last_wall
-        self._last_wall = wall
-        if previous is not None and wall - previous > CLOCK_JUMP_SECONDS:
-            self._grace_until = time.monotonic() + self.lease_grace
-            log(f"the clock moved {wall - previous:.0f}s in one pass: "
+        """The monotonic clock stops while the machine sleeps and ignores a clock that is set. A wall clock
+        that moved far more than it means leases look expired although their executors had no chance to
+        renew them, so each gets the time of one heartbeat first. A slow pass moves both and grants nothing."""
+        wall, mono = time.time(), time.monotonic()
+        previous, self._last_clocks = self._last_clocks, (wall, mono)
+        if previous is None:
+            return
+        jump = (wall - previous[0]) - (mono - previous[1])
+        if jump > CLOCK_JUMP_SECONDS:
+            self._grace_until = mono + self.lease_grace
+            log(f"the clock jumped {jump:.0f}s: "
                 f"no lease expires for the next {self.lease_grace:.0f}s")
 
     def _lease_expired(self, row: dict) -> bool:
