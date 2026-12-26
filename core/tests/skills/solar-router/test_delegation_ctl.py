@@ -370,6 +370,26 @@ class TestRuntimeLimits(DelegationCtlTestCase):
         self.assertEqual(proc.returncode, 2, proc.stderr)
         self.assertTrue(any("state unavailable" in e for e in self.payload(proc)["errors"]))
 
+    def test_state_lost_between_the_check_and_the_reservation_is_refused(self):
+        import contextlib
+        import io
+        from unittest import mock
+        import solar_state
+        real, calls = solar_state.session, []
+
+        def second_fails(*args, **kwargs):
+            calls.append(1)
+            if len(calls) > 1:
+                raise solar_state.StateBusy("locked")
+            return real(*args, **kwargs)
+
+        err = io.StringIO()
+        with mock.patch.object(solar_state, "session", side_effect=second_fails), contextlib.redirect_stderr(err):
+            code = delegation_ctl.cmd_record_usage(
+                SimpleNamespace(name="fixture-active", action="run", items=1, automated=False))
+        self.assertEqual((code, len(calls)), (2, 2))
+        self.assertIn("state unavailable", err.getvalue())
+
     def test_unreadable_state_refuses_activation_and_says_why(self):
         self.break_state()
         proc = self.cli("activate", "fixture-shadow", "--i-approve")

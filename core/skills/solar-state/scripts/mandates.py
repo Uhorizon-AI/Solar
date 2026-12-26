@@ -508,8 +508,11 @@ def cmd_record_usage(args: argparse.Namespace) -> int:
             "items": args.items,
         }
 
-    with solar_state.session() as store:
-        outcome = store.delegation_decide_append(path.stem, "events", decide)
+    try:
+        with solar_state.session() as store:
+            outcome = store.delegation_decide_append(path.stem, "events", decide)
+    except STATE_ERRORS as exc:
+        outcome = [f"runtime state unavailable, nothing was reserved: {exc}"]
     if isinstance(outcome, list):
         print(json.dumps({"ok": False, "errors": outcome}, ensure_ascii=False), file=sys.stderr)
         return 2
