@@ -15,7 +15,7 @@ Provide one reusable browser runtime layer for Solar:
 
 - **Chrome on demand:** `ensure_browser.sh` (default) only checks the debug port and trims MCP helpers — it **does not** open Chrome. Use `ensure_browser.sh --start` immediately before browser MCP work; use `ensure_browser.sh --stop` when that browser workflow is finished (or `--stop --force` only for controlled override; see root `AGENTS.md`).
 - Expose a stable `--remote-debugging-port` / `browserUrl` for `chrome-devtools-mcp`.
-- Trim leaked `chrome-devtools-mcp` helper processes defensively.
+- End `chrome-devtools-mcp` helper processes whose client is gone; those of a live session are kept.
 
 ## Scope
 
@@ -125,4 +125,4 @@ Operator closes Chrome manually  →  same outcome; MCP reconnects fail until --
 - Health semantics with shared `browserUrl`:
   - `0-1` DevTools MCP helper processes is normal.
   - `2+` helper processes is degraded and usually means overlap or stale sessions.
-  - `SOLAR_BROWSER_MCP_LEAK_THRESHOLD` is only a cleanup guardrail in `ensure_browser.sh`, not the normal expected count.
+  - `SOLAR_BROWSER_MCP_LEAK_THRESHOLD` is only a cleanup guardrail in `ensure_browser.sh`, not the normal expected count. Above it, only orphaned helpers (adopted by the system's init) are ended, oldest first; live sessions may keep the count over it.

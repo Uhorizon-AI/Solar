@@ -6,6 +6,9 @@ The format is based on Keep a Changelog.
 
 ## [Unreleased]
 
+### Fixed
+- browser (#235): `ensure_browser.sh` only ends `chrome-devtools-mcp` helpers whose client is gone. Before, above the threshold it ended the oldest ones, so parallel sessions lost their browser connection
+
 ## [0.67.2] - 2026-12-25
 
 ### Fixed
