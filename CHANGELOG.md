@@ -8,6 +8,7 @@ The format is based on Keep a Changelog.
 
 ### Fixed
 - mandates (#234): when the runtime state cannot be read, a mandate is refused with `runtime state unavailable`. Before, its events came back empty and a stop order was ignored. Stop orders also apply to actions named `status` or `check`, and to one that arrives while usage is being reserved
+- mandates (#243): `activate` refuses while there is a stop order, `status` shows `health=stopped`, and `check --action ""` is refused instead of read as a query. `record-result` and `revoke` no longer end in a traceback when the state cannot be read
 
 ## [0.67.2] - 2026-12-25
 

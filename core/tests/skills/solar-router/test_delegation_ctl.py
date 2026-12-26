@@ -443,6 +443,47 @@ class TestRuntimeLimits(DelegationCtlTestCase):
         self.assertTrue(any("state unavailable" in e for e in self.payload(proc)["errors"]))
         self.assertIn("mode: shadow", (self.del_dir / "fixture-shadow.yaml").read_text(encoding="utf-8"))
 
+    def test_a_stop_order_blocks_activation_and_shows_in_status(self):
+        self.assertEqual(self.cli("shadow-log", "fixture-shadow", "--action", "dry-run").returncode, 0)
+        self.write_events("fixture-shadow", {"ts": "2026-01-01T00:00:00Z", "event": "stop_requested"})
+        proc = self.cli("activate", "fixture-shadow", "--i-approve")
+        self.assertEqual((proc.returncode, self.payload(proc)["errors"]), (2, ["runtime stop requested"]))
+        self.assertIn("mode: shadow", (self.del_dir / "fixture-shadow.yaml").read_text(encoding="utf-8"))
+        lines = self.cli("status").stdout.splitlines()
+        self.assertTrue(any("fixture-shadow.yaml" in li and "health=stopped" in li for li in lines), lines)
+        self.assertTrue(any("fixture-active.yaml" in li and "health=ok" in li for li in lines), lines)
+
+    def test_activation_is_refused_when_its_event_cannot_be_recorded(self):
+        import contextlib
+        import io
+        from unittest import mock
+        import mandates
+        import solar_state
+        self.assertEqual(self.cli("shadow-log", "fixture-shadow", "--action", "dry-run").returncode, 0)
+        err = io.StringIO()
+        with mock.patch.object(mandates, "_append", side_effect=solar_state.StateBusy("locked")), \
+                contextlib.redirect_stderr(err):
+            code = mandates.cmd_activate(SimpleNamespace(name="fixture-shadow", i_approve=True))
+        self.assertEqual(code, 2)
+        self.assertIn("not activated", err.getvalue())
+        self.assertIn("mode: shadow", (self.del_dir / "fixture-shadow.yaml").read_text(encoding="utf-8"))
+
+    def test_an_empty_action_is_not_a_query(self):
+        proc = self.cli("check", "fixture-active", "--action", "")
+        self.assertEqual(proc.returncode, 2)
+        self.assertFalse(self.payload(proc)["query_only"])
+        self.assertTrue(self.payload(self.cli("check", "fixture-active"))["query_only"])
+
+    def test_results_and_revocation_with_unreadable_state(self):
+        self.break_state()
+        proc = self.cli("record-result", "fixture-active", "--result", "failure", "--exit-code", "1")
+        self.assertEqual(proc.returncode, 2, proc.stderr)
+        self.assertTrue(any("was not recorded" in e for e in self.payload(proc)["errors"]))
+        proc = self.cli("revoke", "fixture-active")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIn("event was not recorded", proc.stderr)
+        self.assertIn("mode: revoked", (self.del_dir / "fixture-active.yaml").read_text(encoding="utf-8"))
+
     def test_daily_volume_rejects_batch_crossing_limit(self):
         today = datetime.now(timezone.utc).strftime("%Y-%m-%dT00:00:00Z")
         self.write_events(

@@ -268,6 +268,19 @@ def daily_usage(events: list[dict[str, Any]], day: str | None = None) -> int:
     return total
 
 
+def stop_order_errors(events: list[dict[str, Any]]) -> list[str]:
+    return ["runtime stop requested"] if any(e.get("event") == "stop_requested" for e in events) else []
+
+
+def failure_errors(events: list[dict[str, Any]]) -> list[str]:
+    failures = 0
+    for event in reversed([e for e in events if e.get("event") == "execution_result"]):
+        if event.get("result") != "failure":
+            break
+        failures += 1
+    return [f"stop condition met: consecutive failures={failures}"] if failures >= 3 else []
+
+
 def runtime_limit_errors(
     path: Path,
     text: str,
@@ -300,17 +313,8 @@ def runtime_limit_errors(
                     f"daily volume limit: used={used} requested={requested_items} max={limit}"
                 )
 
-    if any(event.get("event") == "stop_requested" for event in runtime):
-        errors.append("runtime stop requested")
-
+    errors.extend(stop_order_errors(runtime) + failure_errors(runtime))
     results = [event for event in runtime if event.get("event") == "execution_result"]
-    consecutive_failures = 0
-    for event in reversed(results):
-        if event.get("result") != "failure":
-            break
-        consecutive_failures += 1
-    if consecutive_failures >= 3:
-        errors.append(f"stop condition met: consecutive failures={consecutive_failures}")
 
     # Cadence belongs to scheduled automation. A human asking for one more run is
     # a fresh A2, not a mandate violation. Unknown frequency strings fail closed
@@ -381,7 +385,7 @@ def validate_mandate(
         safe = shadow_safe_actions(text)
         try:
             evidence = shadow_evidence_count(path.stem, allowed, safe)
-            runtime_events(path.stem)
+            errors.extend(stop_order_errors(runtime_events(path.stem)))
         except STATE_ERRORS as exc:
             evidence = None
             errors.append(f"runtime state unavailable, evidence and stop orders cannot be checked: {exc}")
@@ -393,7 +397,9 @@ def validate_mandate(
             )
 
     if for_execute:
-        if action and action not in {"status", "check", ""}:
+        if action is not None and not action.strip():
+            errors.append("action is empty: name the action, or leave it out to read the mandate file")
+        elif action and action not in {"status", "check"}:
             allowed = list_items(text, "allowed_actions", "systems")
             if not allowed:
                 allowed = list_block_items(text, "allowed_actions")
@@ -411,7 +417,7 @@ def validate_mandate(
         elif mode not in {"shadow", "active", "paused", "revoked"} and mode:
             errors.append(f"execute requires mode=active (mode={mode})")
         # Stop conditions and cadence apply to every named action. No action is a query of the file.
-        if action:
+        if action is not None:
             errors.extend(
                 runtime_limit_errors(
                     path,
@@ -444,6 +450,14 @@ def cmd_status(_: argparse.Namespace) -> int:
         text = read_text(path)
         errs = validate_mandate(path)
         health = "ok" if not errs else f"invalid({len(errs)})"
+        try:
+            events = runtime_events(path.stem)
+            stops = stop_order_errors(events) + failure_errors(events)
+        except STATE_ERRORS as exc:
+            stops = [f"runtime state unavailable, stop orders cannot be checked: {exc}"]
+        if stops and not errs:
+            health = "stopped"
+        errs = errs + stops
         print(
             f"- {path.name}: name={get_field(text,'name')} mode={get_field(text,'mode')} "
             f"expires={get_field(text,'expires_at')} health={health}"
@@ -453,13 +467,14 @@ def cmd_status(_: argparse.Namespace) -> int:
     return 0
 
 
-def check_mandate(name: str, action: str = "", *, items: int | None = None,
+def check_mandate(name: str, action: str | None = None, *, items: int | None = None,
                   automated: bool = False) -> dict:
     path = find_mandate(name)
     errors = validate_mandate(
         path, for_execute=True, action=action, requested_items=items, automated=automated)
     return {
         "name": name,
+        "query_only": action is None,      # the file was read: this answer authorizes no work
         "path": str(path),
         "ok": not errors,
         "errors": errors,
@@ -524,7 +539,10 @@ def cmd_revoke(args: argparse.Namespace) -> int:
     text = set_field(text, "mode", "revoked")
     text = set_field(text, "revoked_at", utc_now())
     path.write_text(text if text.endswith("\n") else text + "\n", encoding="utf-8")
-    _append(path.stem, "events", {"ts": utc_now(), "event": "revoked", "name": args.name})
+    try:
+        _append(path.stem, "events", {"ts": utc_now(), "event": "revoked", "name": args.name})
+    except STATE_ERRORS as exc:
+        print(f"warning: the mandate is revoked, but the event was not recorded: {exc}", file=sys.stderr)
     print(f"revoked {path}")
     return 0
 
@@ -593,8 +611,13 @@ def cmd_activate(args: argparse.Namespace) -> int:
     text = read_text(path)
     text = set_field(text, "mode", "active")
     text = set_field(text, "activated_at", utc_now())
+    try:                                       # recorded first: no mandate is active without its event
+        _append(path.stem, "events", {"ts": utc_now(), "event": "activated", "name": args.name})
+    except STATE_ERRORS as exc:
+        print(json.dumps({"ok": False, "errors": [f"runtime state unavailable, not activated: {exc}"]},
+                         ensure_ascii=False), file=sys.stderr)
+        return 2
     path.write_text(text if text.endswith("\n") else text + "\n", encoding="utf-8")
-    _append(path.stem, "events", {"ts": utc_now(), "event": "activated", "name": args.name})
     print(f"activated {path}")
     return 0
 
@@ -612,7 +635,13 @@ def cmd_record_result(args: argparse.Namespace) -> int:
         "result": args.result,
         "exit_code": args.exit_code,
     }
-    _append(path.stem, "events", record)
+    try:
+        _append(path.stem, "events", record)
+    except STATE_ERRORS as exc:
+        print(json.dumps({"ok": False, "errors": [
+            f"runtime state unavailable, this {args.result} was not recorded; record it again: {exc}"]},
+            ensure_ascii=False), file=sys.stderr)
+        return 2
     print(json.dumps(record, ensure_ascii=False))
     return 0
 
@@ -626,7 +655,7 @@ def main() -> int:
 
     p = sub.add_parser("check")
     p.add_argument("name")
-    p.add_argument("--action", default="")
+    p.add_argument("--action", default=None)
     p.add_argument("--items", type=int, default=None)
     p.add_argument(
         "--automated",
