@@ -681,8 +681,10 @@ solar_client_workspace_layout() {
   return 1
 }
 
+# IDE and cache leftovers only. `sun/` and `.env` in the install folder may be the
+# user's only copy, so upgrade never lists or removes them.
 solar_client_install_prune_denylist() {
-  printf '%s\n' .claude .codex .cursor .gemini .vscode sun .env .pytest_cache .DS_Store
+  printf '%s\n' .claude .codex .cursor .gemini .vscode .pytest_cache .DS_Store
 }
 
 solar_client_list_install_artifacts() {

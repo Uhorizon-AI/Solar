@@ -99,13 +99,17 @@ fi
 # Remove planet source → IDE links become dangling.
 rm -rf "$WS/planets/gone"
 
-# Also plant a non-index leftover (real dir, not dangling) that must be pruned.
+# Also plant a non-index real dir: Solar only publishes links here, so it is the
+# user's and must stay (#232). The dangling links did come from an older sync.
 mkdir -p "$WS/.claude/skills/stale-manual/extra"
 echo "leftover" >"$WS/.claude/skills/stale-manual/SKILL.md"
 mkdir -p "$WS/.claude/agents"
-ln -s "/nonexistent/agent.md" "$WS/.claude/agents/gone:dead-agent.md"
+ln -s "$WS/planets/gone/agents/dead-agent.md" "$WS/.claude/agents/gone:dead-agent.md"
 mkdir -p "$WS/.claude/commands"
-ln -s "/nonexistent/cmd.md" "$WS/.claude/commands/gone:dead-cmd.md"
+ln -s "$WS/planets/gone/commands/dead-cmd.md" "$WS/.claude/commands/gone:dead-cmd.md"
+
+# Versions that published them kept no record of names.
+rm "$WS/.claude/agents/.solar-managed" "$WS/.claude/commands/.solar-managed"
 
 # A Solar symlink left under .codex/skills from an older sync.
 mkdir -p "$WS/.codex/skills"
@@ -119,7 +123,7 @@ ln -s "$WS/planets/gone/skills/ghost" "$WS/.codex/skills/gone:ghost"
 assert_missing "prunes dangling planet skill (claude)" "$WS/.claude/skills/gone:ghost"
 assert_missing "prunes dangling Solar symlink under .codex/skills" "$WS/.codex/skills/gone:ghost"
 assert_missing "prunes the Codex copy when the planet leaves the index" "$WS/.agents/skills/gone:ghost"
-assert_missing "prunes stale non-index skill dir" "$WS/.claude/skills/stale-manual"
+assert_present "keeps a non-index skill dir Solar did not publish" "$WS/.claude/skills/stale-manual"
 assert_missing "prunes dangling agent symlink" "$WS/.claude/agents/gone:dead-agent.md"
 assert_missing "prunes dangling command symlink" "$WS/.claude/commands/gone:dead-cmd.md"
 

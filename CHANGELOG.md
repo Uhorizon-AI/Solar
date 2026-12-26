@@ -6,6 +6,11 @@ The format is based on Keep a Changelog.
 
 ## [Unreleased]
 
+### Fixed
+- client (#232): `solar client upgrade` no longer deletes `sun/` or `.env` from the install folder, nor an orphan `.solar/.env`, which it reports
+- client (#232): `solar client sync` removes and replaces only what it published in `.claude`, `.cursor` and `.gemini` (names recorded in `.solar-managed`), so personal skills, agents and commands stay. A symlinked destination is reported and not touched. A `.vscode/settings.json` with comments or trailing commas is reported and left unchanged
+- gateway, telegram (#232): onboarding moves the bot token and the n8n secret to the process store before removing them from `.env`; a value it cannot store stays there with a warning
+
 ## [0.67.2] - 2026-12-25
 
 ### Fixed
