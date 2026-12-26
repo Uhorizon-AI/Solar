@@ -142,7 +142,8 @@ def test_a_failed_copy_makes_the_other_processes_wait_too(ready, monkeypatch):
     assert len(list(lock.parent.glob("state-*.sqlite"))) == 1
 
 
-@pytest.mark.parametrize("damaged", ["{oops", "[[]]", "{}", "null", '[["provider", 5]]'])
+@pytest.mark.parametrize("damaged", ["{oops", "[[]]", "{}", "null", '[["provider", 5]]',
+                                     '[["title", "\\ud800"]]'])
 @pytest.mark.parametrize("cancelled", [False, True])
 def test_damaged_task_data_does_not_stop_the_queue(ready, damaged, cancelled):
     with session(ready, auto_backup=False) as s:

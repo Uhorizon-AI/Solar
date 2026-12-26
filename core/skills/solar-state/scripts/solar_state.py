@@ -2865,6 +2865,7 @@ def _queued_pairs(row) -> Optional[list[list[str]]]:
         if not (isinstance(pairs, list) and all(
                 isinstance(p, list) and len(p) == 2 and all(isinstance(v, str) for v in p) for p in pairs)):
             raise ValueError("the frontmatter is not a list of text pairs")
+        "".join(v for p in pairs for v in p).encode("utf-8")      # text that could not be written back
         return pairs
     except (ValueError, TypeError) as exc:
         _log_unreadable(row, exc)
