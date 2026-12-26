@@ -703,7 +703,7 @@ solar_client_has_own_files() {
   case "${1##*/}" in .pytest_cache|.DS_Store) return 1 ;; esac
   local found
   # A folder that cannot be read whole may hold something: it is never the one to delete.
-  found="$(find "$1/" ! -type d ! -name .solar-managed ! -name .DS_Store -print 2>/dev/null)" || return 0
+  found="$(find "$1/" ! -type d ! \( -type f \( -name .solar-managed -o -name .DS_Store \) \) -print 2>/dev/null)" || return 0
   [[ -n "$found" ]]
 }
 

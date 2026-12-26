@@ -70,6 +70,11 @@ check() {
   assert_ok "$name: writes the file behind the link" grep -q "^$visible=" "$TMP/$name-real.env"
   assert_ok "$name: with the permissions it had" \
     test "$(python3 -c 'import os, sys; print(oct(os.stat(sys.argv[1]).st_mode)[-3:])' "$TMP/$name-real.env")" = 640
+  printf 'LINKED=1\n' >"$TMP/$name-real.env"
+  chmod 400 "$TMP/$name-real.env"
+  assert_ok "$name: a read-only .env does not stop it" run
+  assert_ok "$name: and it stays read-only" \
+    test "$(python3 -c 'import os, sys; print(oct(os.stat(sys.argv[1]).st_mode)[-3:])' "$TMP/$name-real.env")" = 400
   rm "$ws/.env"
 
   # A store that cannot be created: a file sits where its folder should be.
