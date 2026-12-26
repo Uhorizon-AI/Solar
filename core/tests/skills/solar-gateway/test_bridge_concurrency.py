@@ -151,6 +151,7 @@ def test_a_turn_belongs_to_the_summary_file_the_router_writes(monkeypatch, tmp_p
     ws = _load_ws(monkeypatch, tmp_path)
     key = lambda session, user="1": ws._turn_key({"session_id": session, "user_id": user})
     assert key("custom:a_b") == key("custom:a:b"), "both write the same summary"
+    assert key(None) == key("None"), "the router reads both as the same name"
     assert key("telegram:1") != key("telegram:2")
     assert key("", "ana") != key("", "luis"), "without a session each person has their own turn"
 

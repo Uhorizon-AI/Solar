@@ -186,7 +186,7 @@ _turns: "weakref.WeakValueDictionary[str, asyncio.Lock]" = weakref.WeakValueDict
 
 def _turn_key(payload: Dict[str, Any]) -> str:
     """The name of the router's summary file for this request (`conversation_key`, `summary_file`)."""
-    session, user = (str(payload.get(k) or "").strip() for k in ("session_id", "user_id"))
+    session, user = (str(payload.get(k, "")).strip() for k in ("session_id", "user_id"))
     return sanitize_id(session or user or "default")
 
 
