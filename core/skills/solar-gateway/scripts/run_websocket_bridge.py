@@ -281,6 +281,7 @@ async def handle_connection(websocket) -> None:
                 "decision": {"kind": "direct_reply", "task_id": None, "priority_suggested": None},
                 "error_code": "bridge_error",
                 "error": str(exc) or type(exc).__name__,
+                **({"not_started": True} if failure == FAILURE_REPLY else {}),
             }
 
         await websocket.send(json.dumps(response))

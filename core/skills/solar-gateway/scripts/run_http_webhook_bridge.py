@@ -63,8 +63,10 @@ TELEGRAM_DEDUP_TTL_SECONDS = int(os.getenv("SOLAR_TELEGRAM_DEDUP_TTL_SECONDS", "
 _processed_updates: Dict[str, float] = {}
 _inflight_updates: set[str] = set()
 _updates_lock = threading.Lock()
-# Messages accepted and not answered yet: update key -> its chat and whether its turn has started.
+# Messages accepted and not answered yet: update key -> its chat, and whether its turn has started
+# and its answer is on its way.
 _pending_messages: Dict[str, Dict[str, Any]] = {}
+_stopping = threading.Event()        # set with `_updates_lock`: no message starts after it
 # The last message accepted from each chat. The next one waits for it.
 _last_of_chat: Dict[str, threading.Event] = {}
 
@@ -236,18 +238,18 @@ def n8n_ledger_load(request_id: str) -> Optional[Dict[str, Any]]:
 
 
 def n8n_ledger_save(request_id: str, http_status: int, body: Dict[str, Any]) -> None:
-    path = n8n_ledger_path(request_id)
     payload = {
         "request_id": request_id,
         "http_status": int(http_status),
         "body": body,
         "ts": time(),
     }
-    tmp = path.with_name(path.name + ".tmp")
     with _n8n_ledger_lock:
         for old in [k for k, v in _n8n_unsaved.items() if payload["ts"] - v["ts"] > _N8N_JOB_TTL_SECONDS > 0]:
             del _n8n_unsaved[old]
         _n8n_unsaved[request_id] = payload       # until it is on disk: the same request must not run twice
+        path = n8n_ledger_path(request_id)
+        tmp = path.with_name(path.name + ".tmp")
         tmp.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
         try:
             os.chmod(tmp, 0o600)
@@ -427,13 +429,26 @@ def finish_telegram_update(key: str, success: bool) -> None:
             _processed_updates[key] = time()
 
 
+def mark_answering(dedup_key: str) -> None:
+    """Its answer, or its own failure notice, is about to be sent: a stop has nothing to add."""
+    with _updates_lock:
+        if dedup_key in _pending_messages:
+            _pending_messages[dedup_key]["answering"] = True
+
+
 def start_telegram_message(dedup_key: str, request_payload: Dict[str, Any], chat_id: str) -> None:
     """Handle a message in its own thread, after the ones the same chat sent before it."""
     done = threading.Event()
+    message = {"chat_id": chat_id, "started": False, "answering": False}
     with _updates_lock:
-        before = _last_of_chat.get(chat_id)
-        _last_of_chat[chat_id] = done
-        _pending_messages[dedup_key] = message = {"chat_id": chat_id, "started": False}
+        accepted = not _stopping.is_set()
+        if accepted:
+            before = _last_of_chat.get(chat_id)
+            _last_of_chat[chat_id] = done
+            _pending_messages[dedup_key] = message
+    if not accepted:                             # Telegram will send it again
+        finish_telegram_update(dedup_key, False)
+        raise RuntimeError("the bridge is stopping")
 
     def leave() -> None:
         done.set()
@@ -446,7 +461,10 @@ def start_telegram_message(dedup_key: str, request_payload: Dict[str, Any], chat
         try:
             if before is not None:
                 before.wait()
-            message["started"] = True
+            with _updates_lock:
+                if _stopping.is_set():           # the chat is told to send it again
+                    return
+                message["started"] = True
             WebhookHandler.process_telegram_async(dedup_key, request_payload, chat_id)
         finally:
             leave()
@@ -455,6 +473,9 @@ def start_telegram_message(dedup_key: str, request_payload: Dict[str, Any], chat
         threading.Thread(target=run, daemon=True).start()
     except RuntimeError:                         # no thread left: Telegram will send it again
         leave()
+        with _updates_lock:
+            if before is not None and not before.is_set():
+                _last_of_chat.setdefault(chat_id, before)     # the next one still waits for the running one
         finish_telegram_update(dedup_key, False)
         raise
 
@@ -469,8 +490,10 @@ def report_pending_messages(grace: float = 0.5, limit: float = 1.0) -> None:
     while _pending_messages and monotonic() < end:
         sleep(0.05)
     with _updates_lock:
+        _stopping.set()
         notices = {(m["chat_id"], LOST_REPLY if m["started"] else FAILURE_REPLY)
-                   for m in _pending_messages.values()}
+                   for m in _pending_messages.values() if not m["answering"]}
+        answering = any(m["answering"] for m in _pending_messages.values())
 
     def tell(chat_id: str, text: str) -> None:
         try:
@@ -484,6 +507,10 @@ def report_pending_messages(grace: float = 0.5, limit: float = 1.0) -> None:
     end = monotonic() + limit
     for thread in threads:
         thread.join(max(0.0, end - monotonic()))
+    while answering and monotonic() < end:       # let an answer already on its way get there
+        with _updates_lock:
+            answering = any(m["answering"] for m in _pending_messages.values())
+        sleep(0.05)
 
 
 # ---------------------------------------------------------------------------
@@ -692,6 +719,7 @@ class WebhookHandler(BaseHTTPRequestHandler):
             notice = UNDELIVERED_REPLY           # already handled: asking for a retry could repeat its effects
             decision_kind = (response.get("decision") or {}).get("kind", "direct_reply")
             reply_text = response.get("reply_text", "No response from solar.")
+            mark_answering(dedup_key)
 
             if decision_kind == "direct_reply":
                 send_telegram(chat_id, reply_text)
@@ -705,6 +733,7 @@ class WebhookHandler(BaseHTTPRequestHandler):
             # Telegram already got its 200 and will not send the update again: say it in the chat.
             if isinstance(exc, AnswerLost):
                 notice = LOST_REPLY
+            mark_answering(dedup_key)
             success = notice != FAILURE_REPLY        # it may have run: a repeated update is not run again
             try:
                 send_telegram(chat_id, notice)
