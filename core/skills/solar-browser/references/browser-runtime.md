@@ -4,5 +4,5 @@
 - Remote debugging exposed locally only.
 - One dedicated profile directory for the daemon.
 - Multiple MCP clients may connect to the same browser via `--browserUrl`.
-- Defensive cleanup trims stale browser DevTools MCP helper processes.
-- Safe teardown default: `ensure_browser.sh --stop` refuses to stop only if other MCP clients are detected; `--stop --force` is explicit override.
+- Defensive cleanup ends browser DevTools MCP helper processes whose client is gone, never those of a live session.
+- Safe teardown default: `ensure_browser.sh --stop` refuses to stop if other MCP clients are detected, and from an agent it leaves open a browser the user opened; `--stop --force` is explicit override.

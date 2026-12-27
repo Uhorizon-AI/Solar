@@ -43,7 +43,7 @@
 - Auth (required): `Authorization: Bearer <SOLAR_N8N_WEBHOOK_SECRET>` on `POST /webhook/n8n`. Unset secret → `401` fail-closed. Missing Bearer → `401`. Wrong token → `403` (constant-time compare). `X-Solar-N8n-Secret` is not part of the production contract.
 - Production: one synchronous POST. `async=true`, `SOLAR_N8N_DEFAULT_ASYNC`, and `GET /webhook/n8n/result` return HTTP `200` with `status: failed` (no job, no poll).
 - `chat_id` is accepted as origin only if it is in `TELEGRAM_ALLOWED_CHAT_IDS` (CSV) or, when that key is absent, `TELEGRAM_CHAT_ID`.
-- Idempotency: `$SOLAR_GATEWAY_RUN_DIR/n8n-jobs/` keyed by SHA-256 of `request_id` (dir `0700`, files `0600`). Replay reemits the original `reply_text`.
+- Idempotency: `$SOLAR_GATEWAY_RUN_DIR/n8n-jobs/` keyed by SHA-256 of `request_id` (dir `0700`, files `0600`). Replay reemits the original `reply_text`. Answers with `not_started: true` or `error: state_unavailable`, and those of a gateway that could not be reached, are not stored: nothing ran, so the same `request_id` may be sent again. An answer lost after the request was sent is stored, so it does not run twice.
 
 ### Message identity
 

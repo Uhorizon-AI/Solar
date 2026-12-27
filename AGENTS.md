@@ -65,7 +65,7 @@ Access `sun/` and `planets/*/` directly. See `core/AGENTS.md` for workspace rule
 
 ## Chrome DevTools MCP — browser on demand (Required)
 
-Before any Chrome DevTools MCP call: run `ensure_browser.sh --start`. After workflow completes: run `ensure_browser.sh --stop`. Never keep Chrome running between tasks. See `core/docs/browser-protocol.md` for full flow.
+Before any Chrome DevTools MCP call: run `ensure_browser.sh --start`. After workflow completes: run `ensure_browser.sh --stop`. Never keep Chrome running between tasks, except the one the user opened: `--stop` leaves it open, do not force it. See `core/docs/browser-protocol.md` for full flow.
 
 ## Workspace Doctor Policy (Required)
 

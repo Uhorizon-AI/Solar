@@ -19,6 +19,7 @@ import pathlib
 import re
 import shlex
 import signal
+import sqlite3
 import subprocess
 import threading
 import time
@@ -100,7 +101,7 @@ def _own_reservation(task_id: str) -> None:
             except solar_state.StaleToken:
                 _stop_own_group()    # the execution belongs to someone else now: stop its provider first
                 os._exit(75)
-            except solar_state.StateError:
+            except (solar_state.StateError, sqlite3.Error, OSError):
                 continue             # busy or unavailable for a moment: the next beat retries
 
     threading.Thread(target=beat, name="reservation-heartbeat", daemon=True).start()
