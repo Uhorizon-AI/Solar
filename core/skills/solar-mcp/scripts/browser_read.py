@@ -488,7 +488,7 @@ def _ensure(flag: str, timeout: float = 60.0, root=None, settings: dict | None =
     if settings is not None:
         env = {**os.environ, **settings, "SOLAR_BROWSER_SKIP_DOTENV": "1"}
     try:
-        done = subprocess.run(["bash", str(script), flag], capture_output=True, text=True,
+        done = subprocess.run(["bash", str(script), flag], stdin=subprocess.DEVNULL, capture_output=True, text=True,
                               timeout=max(timeout, 0.1), cwd=str(root) if root else None, env=env)
     except (OSError, subprocess.TimeoutExpired):
         return False

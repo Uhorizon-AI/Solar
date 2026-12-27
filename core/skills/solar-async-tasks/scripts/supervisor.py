@@ -27,6 +27,7 @@ import math
 import os
 import queue
 import signal
+import sqlite3
 import subprocess
 import sys
 import threading
@@ -46,6 +47,7 @@ HOOK_TIMEOUT = 60.0             # a pre-start hook's deadline unless the task se
 MAX_START_FAILURES = 3          # an executor that never took its execution, this many times in a row
 MAX_PER_PASS = 16               # claims in one pass: the policy decides how many fit, this only bounds a pass
 WAITING_SHOWN = 20
+CLOCK_JUMP_SECONDS = 10.0        # wall time beyond the time the process ran: a sleep or a clock change
 
 
 def log(message: str) -> None:
@@ -147,6 +149,10 @@ class Supervisor:
         self.kill_wait = kill_wait if kill_wait is not None else _seconds("SOLAR_SUPERVISOR_KILL_WAIT", 5.0, 0.1, 60.0)
         self.cancel_grace = cancel_grace if cancel_grace is not None else _seconds("SOLAR_SUPERVISOR_CANCEL_GRACE", 15.0, 0.1, 600.0)
         self.cooldown_seconds = cooldown if cooldown is not None else _seconds("SOLAR_SUPERVISOR_COOLDOWN", 30.0, 0.1, 600.0)
+        # An executor renews its lease every SOLAR_TASK_HEARTBEAT_SECONDS; the rest is room to write it.
+        self.lease_grace = _seconds("SOLAR_TASK_HEARTBEAT_SECONDS", 30.0, 0.1, 600.0) + 10.0
+        self._last_clocks: Optional[tuple] = None    # (wall, monotonic) when the loop last looked
+        self._grace_until = 0.0                      # monotonic; no lease expires before it
         self.install_signals = install_signals
         self.worker = f"supervisor-{os.getpid()}"
         self.children: dict[str, Execution] = {}
@@ -337,6 +343,10 @@ class Supervisor:
         finally:
             # Only now, with the sweep done and the holds judged, are they replaced together.
             self._carried_holds = None
+        if self.children:
+            # The machine may have slept before this supervisor existed: an adopted execution gets the
+            # time of one heartbeat before its lease can expire.
+            self._grace_until = time.monotonic() + self.lease_grace
         self.reconciled, self.reconciled_at, self.state = True, time.time(), "ready"
         self._save_records()
         self.publish(durable=True)
@@ -407,6 +417,7 @@ class Supervisor:
         try:
             while not self.stop_event.is_set():
                 self._check_control()
+                self._note_clock()
                 self._guarded(self._reap)
                 now = time.monotonic()
                 if now >= self._next_enforce:
@@ -443,7 +454,7 @@ class Supervisor:
         try:
             action()
             self.state_errors = 0
-        except (solar_state.StateError, OSError) as exc:
+        except (solar_state.StateError, sqlite3.Error, OSError) as exc:
             self.state_errors += 1
             if self.state_errors in (1, 10, 100) or self.state_errors % 600 == 0:
                 log(f"state not available ({self.state_errors}): {exc}")
@@ -961,7 +972,11 @@ class Supervisor:
         """Stop this execution's group, and nothing else. The loop notices the exit and finishes it."""
         ex.forced, ex.reason = True, reason
         log(f"stopping the group of {ex.task_id} ({reason})")
-        self._settle_provider_group(ex)                  # the command's own group first
+        try:
+            self._settle_provider_group(ex)              # the command's own group first
+        except (solar_state.StateError, sqlite3.Error, OSError):
+            ex.forced, ex.reason = False, None           # nothing was stopped: the next pass tries again
+            raise
         kind, _ = lib.matches(ex.pid, ex.started)
         if kind == "alive":
             stop_group(ex.pgid, self.term_grace, self.kill_wait)
@@ -1009,8 +1024,24 @@ class Supervisor:
             return False
         return not still_reserved
 
-    @staticmethod
-    def _lease_expired(row: dict) -> bool:
+    def _note_clock(self) -> None:
+        """The monotonic clock stops while the machine sleeps and ignores a clock that is set. A wall clock
+        that moved far more than it means leases look expired although their executors had no chance to
+        renew them, so each gets the time of one heartbeat first. A slow pass moves both and grants nothing."""
+        wall, mono = time.time(), time.monotonic()
+        previous, self._last_clocks = self._last_clocks, (wall, mono)
+        if previous is None:
+            return
+        jump = (wall - previous[0]) - (mono - previous[1])
+        if jump > CLOCK_JUMP_SECONDS:
+            self._grace_until = mono + self.lease_grace
+            log(f"the clock jumped {jump:.0f}s: "
+                f"no lease expires for the next {self.lease_grace:.0f}s")
+
+    def _lease_expired(self, row: dict) -> bool:
+        self._note_clock()                     # the machine may have slept since this pass began
+        if time.monotonic() < self._grace_until:
+            return False
         try:
             return lib.epoch(row["lease_expires_at"]) <= time.time()
         except (KeyError, ValueError):

@@ -7,6 +7,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
 SCRIPTS = Path(__file__).resolve().parents[3] / "skills" / "solar-async-tasks" / "scripts"
 STATE = Path(__file__).resolve().parents[3] / "skills" / "solar-state" / "scripts"
 sys.path.insert(0, str(STATE))
@@ -91,7 +93,9 @@ def test_set_recurring_refuses_a_bad_time_or_a_missing_zone(tmp_path):
         ("09:00x", dict(scheduled_time=json.dumps("09:00x"), scheduled_timezone=json.dumps("UTC"))),
         ("no zone", dict(scheduled_time=json.dumps("09:00"))),
     ):
-        task_id = _task(name, **fields)
+        with pytest.MonkeyPatch.context() as older:      # saved before times were checked
+            older.setattr(solar_state, "_check_field", lambda key, value: None)
+            task_id = _task(name, **fields)
         refused = _script(env, "set_recurring.sh", task_id)
         assert refused.returncode != 0 and "needs a schedule" in refused.stderr, name
         assert _values(task_id)["recurring"] == "false"

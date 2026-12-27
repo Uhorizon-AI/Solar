@@ -180,3 +180,104 @@ def test_foreign_or_unproven_provider_group_remains_blocked(recovery, kind, epoc
     sup._examine(r.row, r.record, startup=True)
     assert r.stopped == [] and r.failed == []
     assert sup.blocked["lost"]["reason"] == "group_uncertain"
+
+
+# ---------------------------------------------------------------------------
+# Issue #233: a machine that slept, or a clock that was set, is not a lost lease
+# ---------------------------------------------------------------------------
+
+@pytest.fixture
+def napping(rig, monkeypatch):
+    clock = {"wall": 1_000_000.0, "mono": 500.0}
+    monkeypatch.setattr(mod.time, "time", lambda: clock["wall"])
+    monkeypatch.setattr(mod.time, "monotonic", lambda: clock["mono"])
+    sup = rig.build()
+
+    def passes(seconds, asleep=0.0):
+        clock["wall"] += seconds + asleep
+        clock["mono"] += seconds
+        sup._note_clock()
+
+    return SimpleNamespace(sup=sup, clock=clock, passes=passes,
+                           lease=lambda at: dict(lease_expires_at=mod.lib.iso(at)))
+
+
+def test_a_lease_gets_one_heartbeat_after_the_machine_wakes(napping):
+    napping.passes(0.1)
+    lease = napping.lease(napping.clock["wall"] + 290)
+    napping.passes(0.1, asleep=3600)
+    assert not napping.sup._lease_expired(lease), "the executor had no chance to renew it"
+    for _ in range(int(napping.sup.lease_grace) + 1):
+        napping.passes(1.0)
+    assert napping.sup._lease_expired(lease), "a lease nobody renewed after the grace still expires"
+
+
+def test_a_sleep_in_the_middle_of_a_pass_is_seen_too(napping):
+    napping.passes(0.1)
+    lease = napping.lease(napping.clock["wall"] + 290)
+    napping.clock["wall"] += 3600                         # after the loop looked at the clock
+    assert not napping.sup._lease_expired(lease)
+
+
+def test_without_a_jump_a_lease_expires_at_once(napping):
+    napping.passes(0.1)
+    lease = napping.lease(napping.clock["wall"] + 2)
+    for _ in range(4):
+        napping.passes(1.0)
+    assert napping.sup._lease_expired(lease)
+
+
+def test_a_slow_pass_is_not_a_clock_jump(napping):
+    napping.passes(0.1)
+    lease = napping.lease(napping.clock["wall"] + 2)
+    napping.passes(60.0)                                  # a hook that hung: the machine never slept
+    assert napping.sup._lease_expired(lease)
+
+
+def test_a_database_error_does_not_end_the_supervisor(rig):
+    def broken():
+        raise mod.sqlite3.OperationalError("database or disk is full")
+    sup = rig.build()
+    sup._guarded(broken)
+    assert sup.state_errors == 1
+
+
+def test_a_stop_that_could_not_read_the_state_is_tried_again(recovery, monkeypatch):
+    r = recovery
+    sup = r.build()
+    ex = mod.Execution("t", "tok", "w", pid=200, started="original")
+    ex.dispatched_epoch = 1000.0
+    sup.children["t"] = ex
+    fail = [True]
+
+    def task_get(task):
+        if ex.forced and fail:                            # only the read made while stopping it
+            fail.pop()
+            raise mod.sqlite3.OperationalError("disk I/O error")
+        return {"pid": 300}
+
+    @contextmanager
+    def session():
+        yield SimpleNamespace(task_get=task_get, cancellation_ids=lambda: [],
+                              reservations=lambda: [{"task_id": "t", "token": "tok"}])
+
+    monkeypatch.setattr(sup, "_session", session)
+    monkeypatch.setattr(sup, "_lease_expired", lambda row: True)
+    sup._guarded(sup._enforce)
+    assert not fail and r.stopped == []
+    assert ex.reason is None, "nobody stopped it yet"
+    sup._guarded(sup._enforce)
+    assert r.stopped == [300] and ex.reason == "lease_expired"
+
+
+def test_an_execution_adopted_at_start_gets_one_heartbeat(rig, monkeypatch):
+    sup = rig.build()
+    monkeypatch.setattr(sup, "acquire", lambda: True)
+    monkeypatch.setattr(sup, "_recover_holds", lambda previous: None)
+    monkeypatch.setattr(sup, "_sweep", lambda startup=False: sup.children.update(
+        t=mod.Execution("t", "tok", "w", pid=200, started="original", adopted=True)))
+    assert sup.start() == 0
+    lease = {"lease_expires_at": mod.lib.iso(mod.time.time() - 60)}
+    assert not sup._lease_expired(lease), "the machine may have slept before this supervisor existed"
+    sup._grace_until = 0.0
+    assert sup._lease_expired(lease)

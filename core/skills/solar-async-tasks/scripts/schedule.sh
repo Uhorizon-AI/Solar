@@ -15,12 +15,12 @@ if [[ -z "$TASK_ID" ]]; then
 fi
 
 if [[ -n "$STIME" ]]; then
-    state task set "$TASK_ID" scheduled_time "$STIME" >/dev/null
+    state task set "$TASK_ID" scheduled_time "$STIME" >/dev/null || exit 1
 fi
 if [[ -n "$SDAYS" ]]; then
-    state task set "$TASK_ID" scheduled_weekdays "$SDAYS" >/dev/null
+    state task set "$TASK_ID" scheduled_weekdays "$SDAYS" >/dev/null || exit 1
 fi
 
 echo "Schedule updated: $TASK_ID"
 [[ -n "$STIME" ]] && echo "  scheduled_time: $STIME"
-[[ -n "$SDAYS" ]] && echo "  scheduled_weekdays: $SDAYS"
+if [[ -n "$SDAYS" ]]; then echo "  scheduled_weekdays: $SDAYS"; fi

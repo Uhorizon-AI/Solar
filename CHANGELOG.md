@@ -13,6 +13,13 @@ The format is based on Keep a Changelog.
 - gateway (#236): the WebSocket bridge keeps accepting messages while a long request runs. Before, the next one timed out after 10 s and was dropped. Messages of one chat still run in order. An n8n request spends its 90 s budget waiting for its turn too, and never starts after it. If a message cannot be processed or answered, the chat gets a notice, also through n8n
 - mandates (#234): when the runtime state cannot be read, a mandate is refused with `runtime state unavailable`. Before, its events came back empty and a stop order was ignored. Stop orders also apply to actions named `status` or `check`, and to one that arrives while usage is being reserved
 - mandates (#243): `activate` refuses while there is a stop order, `status` shows `health=stopped`, and `check --action ""` is refused instead of read as a query. `record-result` and `revoke` no longer end in a traceback when the state cannot be read
+- tasks (#233, #240): a time outside 00:00-23:59 is refused when it is saved, and a task that already has one (or cannot be read, even with damaged data) stays queued with its reason instead of stopping the supervisor
+- state (#233, #240): a daily backup that fails is a warning, retried by any process after 10 minutes; sessions and the supervisor go on. A failed copy leaves no partial file
+- tasks (#233): a run is no longer stopped because its cancellation could not be checked, nor because the machine slept: after a clock jump, or when a new supervisor adopts it, each lease gets one heartbeat before it can expire
+- browser (#235): `ensure_browser.sh` only ends `chrome-devtools-mcp` helpers whose client is gone. Before, above the threshold it ended the oldest ones, so parallel sessions lost their browser connection
+- browser (#244): `ensure_browser.sh --stop` counts sessions, not processes: it stops when the only one open is the caller's, and refuses for any other. If the processes cannot be listed it says so and keeps the browser
+- browser (#244): `ensure_browser.sh --stop` run by an agent closes only a browser that an agent opened; the one the user opened stays open. From a terminal, or with `--force`, it closes either
+- gateway (#246): technical error text no longer reaches the chat, n8n gets an answer it can send when the state cannot be read, a request that never started may be sent again, and one whose answer was lost is not run twice
 
 ## [0.67.2] - 2026-12-25
 
