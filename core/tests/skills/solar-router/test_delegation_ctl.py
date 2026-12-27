@@ -508,15 +508,43 @@ class TestRuntimeLimits(DelegationCtlTestCase):
         from unittest import mock
         import mandates
         import solar_state
+        mandate = self.del_dir / "fixture-shadow.yaml"
+        before = mandate.read_text(encoding="utf-8")
+        self.assertIn("mode: shadow", before)
         seen = []
 
         def busy(*_args, **_kwargs):
-            seen.append((self.del_dir / "fixture-shadow.yaml").read_text(encoding="utf-8"))
+            seen.append(mandate.read_text(encoding="utf-8"))
+            mandate.write_text(before.replace("mode: shadow", "mode: active"), encoding="utf-8")
             raise solar_state.StateBusy("locked")
 
         with mock.patch.object(solar_state.Session, "delegation_decide_append", busy):
             self.assertEqual(mandates.cmd_revoke(SimpleNamespace(name="fixture-shadow")), 0)
         self.assertIn("mode: revoked", seen[0])
+        self.assertIn("mode: revoked", mandate.read_text(encoding="utf-8"))
+
+    def test_a_mandate_is_replaced_in_one_step(self):
+        """A reader sees the old or the new text, never an empty file; link and mode stay."""
+        from unittest import mock
+        import mandates
+        real = self.del_dir / "real.txt"
+        real.write_text("mode: shadow\n", encoding="utf-8")
+        real.chmod(0o640)
+        link = self.del_dir / "linked.yaml"
+        link.symlink_to(real)
+        seen, replace = [], os.replace
+
+        def watch(src, dst):
+            seen.append(real.read_text(encoding="utf-8"))
+            replace(src, dst)
+
+        with mock.patch.object(mandates.os, "replace", watch):
+            mandates.write_mandate(link, "mode: revoked")
+        self.assertEqual(seen, ["mode: shadow\n"])
+        self.assertEqual(real.read_text(encoding="utf-8"), "mode: revoked\n")
+        self.assertTrue(link.is_symlink())
+        self.assertEqual(real.stat().st_mode & 0o777, 0o640)
+        self.assertEqual(list(self.del_dir.glob(".*.tmp")), [])
 
     def test_a_revocation_during_the_activation_is_not_lost(self):
         """Before the activation takes the state, and while it holds it."""

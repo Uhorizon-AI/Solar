@@ -8,11 +8,14 @@ revoke update mode through these functions.
 from __future__ import annotations
 
 import argparse
+import errno
 import json
 import os
 import re
+import shutil
 import sqlite3
 import sys
+import tempfile
 import uuid
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -535,7 +538,19 @@ def cmd_record_usage(args: argparse.Namespace) -> int:
 
 
 def write_mandate(path: Path, text: str) -> None:
-    path.write_text(text if text.endswith("\n") else text + "\n", encoding="utf-8")
+    """Replace the file in one step: another process never reads it empty or half written."""
+    path = path.resolve()                      # a linked mandate stays linked
+    if not os.access(path, os.W_OK):           # replacing would get around a read-only file
+        raise PermissionError(errno.EACCES, "the mandate is read-only", str(path))
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as out:
+            out.write(text if text.endswith("\n") else text + "\n")
+        shutil.copymode(path, tmp)
+        os.replace(tmp, path)
+    except BaseException:
+        os.unlink(tmp)
+        raise
 
 
 def cmd_revoke(args: argparse.Namespace) -> int:
