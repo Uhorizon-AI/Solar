@@ -3,6 +3,9 @@ from __future__ import annotations
 
 import asyncio
 import json
+import pathlib
+import subprocess
+import sys
 import threading
 import time
 
@@ -347,3 +350,143 @@ def test_telegram_is_told_that_the_answer_was_lost(telegram, monkeypatch):
     bridge.WebhookHandler.process_telegram_async("k", _request("x"), "456")
     assert sent == [("456", bridge.LOST_REPLY)]
     assert not bridge.reserve_telegram_update("k"), "the same update is not run again"
+
+
+def _wait_until(condition):
+    end = time.monotonic() + LONG
+    while not condition():
+        assert time.monotonic() < end, "it never happened"
+        time.sleep(0.01)
+
+
+def test_messages_of_one_chat_reach_the_router_in_order_of_arrival(telegram, monkeypatch):
+    bridge, _ = telegram
+    first_may_end, seen = threading.Event(), []
+
+    async def solar(payload):
+        rid = payload["request_id"]
+        if rid == "one":
+            # Slow to connect: without an order of its own, "two" would get there before it.
+            await asyncio.to_thread(first_may_end.wait, LONG)
+        seen.append(rid)
+        return _ok(payload)
+
+    monkeypatch.setattr(bridge, "request_solar", solar)
+    bridge.start_telegram_message("k1", _request("one"), "456")
+    bridge.start_telegram_message("k2", _request("two"), "456")
+    bridge.start_telegram_message("k3", _request("other"), "789")
+    _wait_until(lambda: seen == ["other"])       # another chat does not wait
+    time.sleep(0.1)
+    assert seen == ["other"]
+    first_may_end.set()
+    _wait_until(lambda: not bridge._pending_messages)
+    assert seen == ["other", "one", "two"]
+    assert not bridge._last_of_chat, "a finished chat leaves nothing behind"
+
+
+def test_a_message_that_gets_no_thread_can_be_sent_again(telegram, monkeypatch):
+    bridge, _ = telegram
+
+    def no_thread(_self):
+        raise RuntimeError("can't start new thread")
+
+    assert bridge.reserve_telegram_update("k")
+    monkeypatch.setattr(bridge.threading.Thread, "start", no_thread)
+    with pytest.raises(RuntimeError):
+        bridge.start_telegram_message("k", _request("x"), "456")
+    assert not bridge._pending_messages and not bridge._last_of_chat
+    assert bridge.reserve_telegram_update("k")
+
+
+STOPPED_BRIDGE = """
+import asyncio, pathlib, sys
+sys.path.insert(0, sys.argv[1])
+import run_http_webhook_bridge as bridge
+out = pathlib.Path(sys.argv[2])
+
+async def never(_payload):
+    await asyncio.sleep(60)
+
+def send(chat, text):
+    with out.open("a") as f:
+        f.write(f"{chat}|{text}\\n")
+
+bridge.request_solar, bridge.send_telegram = never, send
+request = {"request_id": "x"}
+bridge.start_telegram_message("k1", request, "456")
+bridge.start_telegram_message("k2", request, "456")
+bridge.start_telegram_message("k3", request, "456")
+real = bridge.BridgeServer.serve_forever
+
+def serve(self):
+    print("ready", flush=True)
+    real(self)
+
+bridge.BridgeServer.serve_forever = serve
+bridge.main()
+"""
+
+
+def test_a_stopped_bridge_tells_the_chat_before_it_ends(telegram, tmp_path):
+    bridge, _ = telegram
+    out = tmp_path / "sent"
+    scripts = str(pathlib.Path(bridge.__file__).parent)
+    proc = subprocess.Popen([sys.executable, "-u", "-c", STOPPED_BRIDGE, scripts, str(out)],
+                            stdout=subprocess.PIPE, text=True)
+    try:
+        for line in proc.stdout:
+            if line.strip() == "ready":
+                break
+        time.sleep(0.2)
+        begun = time.monotonic()
+        proc.terminate()
+        assert proc.wait(LONG) == 0
+        took = time.monotonic() - begun
+    finally:
+        proc.kill()
+        proc.stdout.close()
+    assert sorted(out.read_text().splitlines()) == sorted(
+        [f"456|{bridge.LOST_REPLY}", f"456|{bridge.FAILURE_REPLY}"]), "one for the running one, one for the rest"
+    assert took < 2, "stop_transport_gateway.sh kills it after 2 s"
+
+
+def test_an_answer_that_cannot_be_stored_is_not_worked_out_twice(monkeypatch, tmp_path):
+    bridge = _load_bridge(monkeypatch, secret=SECRET, tmp_path=tmp_path)
+    calls = []
+
+    async def solar(_payload):
+        calls.append(1)
+        return {"status": "success", "reply_text": "done"}
+
+    monkeypatch.setattr(bridge, "request_solar", solar)
+    server, base = _start_server(bridge)
+    ledger = bridge.n8n_ledger_dir()
+    write = pathlib.Path.write_text
+
+    def full(self, *args, **kwargs):
+        if self.parent == ledger:
+            raise OSError(28, "No space left on device")
+        return write(self, *args, **kwargs)
+
+    try:
+        with monkeypatch.context() as disk:
+            disk.setattr(pathlib.Path, "write_text", full)
+            texts = [_http_json("POST", f"{base}/webhook/n8n", _n8n_body(), _bearer())[1]["reply_text"]
+                     for _ in range(2)]
+        assert (texts, len(calls)) == (["done", "done"], 1)
+        bridge.n8n_ledger_save("later", 200, {})
+        assert "later" not in bridge._n8n_unsaved, "a stored answer is not kept in memory"
+    finally:
+        server.shutdown()
+
+
+def test_what_never_ran_may_be_sent_again(monkeypatch, tmp_path):
+    ws = _load_ws(monkeypatch, tmp_path)
+    invalid = FakeSocket({"type": "request", "request_id": "x"})
+    asyncio.run(ws.handle_connection(invalid))
+    assert (invalid.sent[0]["error_code"], invalid.sent[0]["reply_text"]) == ("bridge_error", ws.FAILURE_REPLY)
+
+    monkeypatch.setattr(ws, "_ROUTER_SCRIPT", tmp_path / "run_router.py")
+    for channel in ("n8n", "telegram"):
+        answer = ws.call_router(dict(_request("x"), channel=channel))
+        assert (answer["not_started"], answer["reply_text"]) == (True, ws.FAILURE_REPLY)

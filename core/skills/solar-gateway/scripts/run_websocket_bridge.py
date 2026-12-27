@@ -153,6 +153,10 @@ def call_router(payload: Dict[str, Any], deadline: Optional[float] = None) -> Di
     if payload.get("provider"):
         router_payload["provider"] = payload["provider"]
 
+    if not _ROUTER_SCRIPT.is_file():             # e.g. in the middle of an update: nothing ran
+        return {**_failed_router_result(payload, f"router not found: {_ROUTER_SCRIPT}", reply_text=FAILURE_REPLY),
+                "not_started": True}
+
     cmd = [AI_ROUTER_PYTHON, str(_ROUTER_SCRIPT)]
     stdin_payload = json.dumps(router_payload)
     channel = str(router_payload.get("channel") or "").strip().lower()
@@ -248,6 +252,7 @@ async def handle_connection(websocket) -> None:
 
     async for raw in websocket:
         request_id = "n/a"
+        failure = FAILURE_REPLY                  # nothing ran yet
         try:
             payload = json.loads(raw)
             request_id = payload.get("request_id", "n/a")
@@ -255,6 +260,7 @@ async def handle_connection(websocket) -> None:
             if not validate_request(payload):
                 raise ValueError("Invalid request payload: missing required fields or type != request")
 
+            failure = UNFINISHED_REPLY
             router_response = await route(payload)
 
             # Envelope: minimal transport metadata + full router v3 response
@@ -271,7 +277,7 @@ async def handle_connection(websocket) -> None:
                 "request_id": request_id,
                 "status": "failed",
                 "provider_used": None,
-                "reply_text": UNFINISHED_REPLY,   # it reaches the chat: the detail goes in `error`
+                "reply_text": failure,            # it reaches the chat: the detail goes in `error`
                 "decision": {"kind": "direct_reply", "task_id": None, "priority_suggested": None},
                 "error_code": "bridge_error",
                 "error": str(exc) or type(exc).__name__,

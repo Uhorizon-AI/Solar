@@ -17,6 +17,7 @@ import json
 import os
 import re
 import secrets
+import signal
 import socketserver
 import threading
 import urllib.parse
@@ -24,7 +25,7 @@ import urllib.request
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from time import time
+from time import monotonic, sleep, time
 from typing import Any, Dict, Optional, Tuple
 from uuid import uuid4
 import sys
@@ -62,6 +63,10 @@ TELEGRAM_DEDUP_TTL_SECONDS = int(os.getenv("SOLAR_TELEGRAM_DEDUP_TTL_SECONDS", "
 _processed_updates: Dict[str, float] = {}
 _inflight_updates: set[str] = set()
 _updates_lock = threading.Lock()
+# Messages accepted and not answered yet: update key -> its chat and whether its turn has started.
+_pending_messages: Dict[str, Dict[str, Any]] = {}
+# The last message accepted from each chat. The next one waits for it.
+_last_of_chat: Dict[str, threading.Event] = {}
 
 # Ledger TTL (replay snapshots). HTTP 202 / in-memory poll jobs are not production.
 _N8N_JOB_TTL_SECONDS = int(os.getenv("SOLAR_N8N_JOB_TTL_SECONDS", "7200"))
@@ -75,6 +80,7 @@ _N8N_POLL_DISABLED_ERROR = (
     "HTTP 202 / poll is not part of the production contract. Use a single synchronous POST."
 )
 _n8n_ledger_lock = threading.Lock()
+_n8n_unsaved: Dict[str, Dict[str, Any]] = {}     # answers that could not be stored, kept while this runs
 
 
 def _header_get(headers: Any, name: str) -> Optional[str]:
@@ -214,13 +220,15 @@ def n8n_request_lock(request_id: str):
 
 
 def n8n_ledger_load(request_id: str) -> Optional[Dict[str, Any]]:
-    path = n8n_ledger_path(request_id)
-    if not path.is_file():
-        return None
-    try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
-        return None
+    data = _n8n_unsaved.get(request_id)
+    if data is None:
+        path = n8n_ledger_path(request_id)
+        if not path.is_file():
+            return None
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            return None
     ts = float(data.get("ts") or 0)
     if _N8N_JOB_TTL_SECONDS > 0 and ts and (time() - ts) > _N8N_JOB_TTL_SECONDS:
         return None
@@ -237,12 +245,16 @@ def n8n_ledger_save(request_id: str, http_status: int, body: Dict[str, Any]) -> 
     }
     tmp = path.with_name(path.name + ".tmp")
     with _n8n_ledger_lock:
+        for old in [k for k, v in _n8n_unsaved.items() if payload["ts"] - v["ts"] > _N8N_JOB_TTL_SECONDS > 0]:
+            del _n8n_unsaved[old]
+        _n8n_unsaved[request_id] = payload       # until it is on disk: the same request must not run twice
         tmp.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
         try:
             os.chmod(tmp, 0o600)
         except OSError:
             pass
         tmp.replace(path)
+        del _n8n_unsaved[request_id]
         try:
             os.chmod(path, 0o600)
         except OSError:
@@ -413,6 +425,65 @@ def finish_telegram_update(key: str, success: bool) -> None:
         _inflight_updates.discard(key)
         if success:
             _processed_updates[key] = time()
+
+
+def start_telegram_message(dedup_key: str, request_payload: Dict[str, Any], chat_id: str) -> None:
+    """Handle a message in its own thread, after the ones the same chat sent before it."""
+    done = threading.Event()
+    with _updates_lock:
+        before = _last_of_chat.get(chat_id)
+        _last_of_chat[chat_id] = done
+        _pending_messages[dedup_key] = message = {"chat_id": chat_id, "started": False}
+
+    def leave() -> None:
+        done.set()
+        with _updates_lock:
+            _pending_messages.pop(dedup_key, None)
+            if _last_of_chat.get(chat_id) is done:
+                del _last_of_chat[chat_id]
+
+    def run() -> None:
+        try:
+            if before is not None:
+                before.wait()
+            message["started"] = True
+            WebhookHandler.process_telegram_async(dedup_key, request_payload, chat_id)
+        finally:
+            leave()
+
+    try:
+        threading.Thread(target=run, daemon=True).start()
+    except RuntimeError:                         # no thread left: Telegram will send it again
+        leave()
+        finish_telegram_update(dedup_key, False)
+        raise
+
+
+def report_pending_messages(grace: float = 0.5, limit: float = 1.0) -> None:
+    """The bridge is stopping: tell each chat about the messages that will have no answer.
+
+    Telegram got its 200 for them and will not send them again. `stop_transport_gateway.sh` kills the
+    process 2 s after SIGTERM, so this ends sooner. `grace` lets the ones that just failed say it themselves.
+    """
+    end = monotonic() + grace
+    while _pending_messages and monotonic() < end:
+        sleep(0.05)
+    with _updates_lock:
+        notices = {(m["chat_id"], LOST_REPLY if m["started"] else FAILURE_REPLY)
+                   for m in _pending_messages.values()}
+
+    def tell(chat_id: str, text: str) -> None:
+        try:
+            send_telegram(chat_id, text)
+        except Exception as exc:
+            print(f"[http-bridge] telegram stop notice not sent: {type(exc).__name__}", flush=True)
+
+    threads = [threading.Thread(target=tell, args=notice, daemon=True) for notice in notices]
+    for thread in threads:
+        thread.start()
+    end = monotonic() + limit
+    for thread in threads:
+        thread.join(max(0.0, end - monotonic()))
 
 
 # ---------------------------------------------------------------------------
@@ -731,6 +802,8 @@ class WebhookHandler(BaseHTTPRequestHandler):
                     "channel": "telegram",
                     "mode": "auto",
                 }
+                # Before the ACK: Telegram may send the next message as soon as it gets it.
+                start_telegram_message(dedup_key, request_payload, parsed["chat_id"])
                 # ACK immediately to Telegram (must respond within 5s)
                 self.write_json(
                     HTTPStatus.OK,
@@ -744,11 +817,6 @@ class WebhookHandler(BaseHTTPRequestHandler):
                         "request_id": request_payload["request_id"],
                     },
                 )
-                threading.Thread(
-                    target=self.process_telegram_async,
-                    args=(dedup_key, request_payload, parsed["chat_id"]),
-                    daemon=True,
-                ).start()
                 return
 
             elif channel == "n8n":
@@ -946,7 +1014,16 @@ def main() -> None:
         f"solar-webhook listening on http://{SOLAR_HTTP_HOST}:{SOLAR_HTTP_PORT}"
         f"{SOLAR_HTTP_WEBHOOK_BASE}/<channel>"
     )
-    server.serve_forever()
+
+    def stop(*_args: Any) -> None:
+        signal.signal(signal.SIGTERM, signal.SIG_IGN)
+        raise SystemExit(0)
+
+    signal.signal(signal.SIGTERM, stop)
+    try:
+        server.serve_forever()
+    finally:
+        report_pending_messages()
 
 
 if __name__ == "__main__":
