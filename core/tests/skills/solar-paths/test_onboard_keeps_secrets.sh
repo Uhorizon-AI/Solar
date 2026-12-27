@@ -75,6 +75,18 @@ check() {
   assert_ok "$name: a read-only .env does not stop it" run
   assert_ok "$name: and it stays read-only" \
     test "$(python3 -c 'import os, sys; print(oct(os.stat(sys.argv[1]).st_mode)[-3:])' "$TMP/$name-real.env")" = 400
+  # macOS "Locked": it cannot be written, and no locked copy with the secrets may stay beside it.
+  if chflags uchg "$TMP/$name-real.env" 2>/dev/null; then
+    printf 'LINKED=1\n' >"$TMP/$name-expected"
+    chflags nouchg "$TMP/$name-real.env"
+    chmod 600 "$TMP/$name-real.env"
+    cp "$TMP/$name-expected" "$TMP/$name-real.env"
+    chflags uchg "$TMP/$name-real.env"
+    assert_ok "$name: a locked .env is refused" refute run
+    chflags nouchg "$TMP/$name-real.env"
+    assert_ok "$name: and left as it was" cmp -s "$TMP/$name-expected" "$TMP/$name-real.env"
+    assert_ok "$name: with no copy beside it" test -z "$(find "$TMP" -maxdepth 1 -name "$name-real.env.*")"
+  fi
   rm "$ws/.env"
 
   # A store that cannot be created: a file sits where its folder should be.

@@ -100,7 +100,8 @@ block_file="$(mktemp)"
 
 # Built whole next to .env, then renamed over it: a failure halfway leaves .env as it was.
 new_env="$(mktemp "$ROOT_ENV_FILE.XXXXXX")"
-cp -p "$ROOT_ENV_FILE" "$new_env"        # its permissions, also when it is read-only
+cp -p "$ROOT_ENV_FILE" "$new_env"    # its permissions, also when it is read-only
+chflags nouchg "$new_env" 2>/dev/null || true      # not the macOS lock: the copy could not be removed
 mode="$(python3 -c 'import os, sys; print(oct(os.stat(sys.argv[1]).st_mode & 0o777)[2:])' "$new_env")"
 chmod u+w "$new_env"
 : >"$new_env"

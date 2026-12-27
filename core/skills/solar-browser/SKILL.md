@@ -13,7 +13,7 @@ description: >
 
 Provide one reusable browser runtime layer for Solar:
 
-- **Chrome on demand:** `ensure_browser.sh` (default) only checks the debug port and trims MCP helpers — it **does not** open Chrome. Use `ensure_browser.sh --start` immediately before browser MCP work; use `ensure_browser.sh --stop` when that browser workflow is finished (or `--stop --force` only for controlled override; see root `AGENTS.md`).
+- **Chrome on demand:** `ensure_browser.sh` (default) only checks the debug port and trims MCP helpers — it **does not** open Chrome. Use `ensure_browser.sh --start` immediately before browser MCP work; use `ensure_browser.sh --stop` when that browser workflow is finished (or `--stop --force` only for controlled override, never to close a browser the user opened; see root `AGENTS.md`).
 - Expose a stable `--remote-debugging-port` / `browserUrl` for `chrome-devtools-mcp`.
 - End `chrome-devtools-mcp` helper processes whose client is gone; those of a live session are kept.
 

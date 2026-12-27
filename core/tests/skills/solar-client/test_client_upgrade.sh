@@ -92,6 +92,12 @@ unset -f find
 assert_fail "an empty folder holds nothing" solar_client_has_own_files "$INSTALL/.codex"
 ln -s "$TMP/my-notes" "$INSTALL/.codex/notes"
 assert_ok "a personal link counts as the user's" solar_client_has_own_files "$INSTALL/.codex"
+rm "$INSTALL/.codex/notes"
+for own_name in .solar-managed .DS_Store; do
+  ln -s "$TMP/my-notes" "$INSTALL/.codex/$own_name"
+  assert_ok "also when it is called $own_name" solar_client_has_own_files "$INSTALL/.codex"
+  rm "$INSTALL/.codex/$own_name"
+done
 rm -r "$INSTALL/.codex"
 assert_ok "upgrade keeps sun/ in the install" grep -qx memory "$INSTALL/sun/MEMORY.md"
 assert_ok "upgrade keeps .env in the install" grep -qx 'KEY=install' "$INSTALL/.env"

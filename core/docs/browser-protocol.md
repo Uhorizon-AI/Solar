@@ -10,6 +10,8 @@ Goal: keep `browserUrl` shared for multi-agent stability, without keeping Chrome
 bash core/skills/solar-browser/scripts/ensure_browser.sh --start
 ```
 
+   If a browser the user opened does not answer, an agent's `--start` exits 1 instead of ending it: ask the user to close it.
+
 2. Reuse the same runtime during the browser workflow (do not stop between MCP tool calls).
 
 3. At natural completion of that browser workflow, run:
