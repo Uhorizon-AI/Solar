@@ -26,7 +26,7 @@ from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from time import monotonic, sleep, time
-from typing import Any, Dict, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 from uuid import uuid4
 import sys
 
@@ -440,22 +440,6 @@ def start_telegram_message(dedup_key: str, request_payload: Dict[str, Any], chat
     """Handle a message in its own thread, after the ones the same chat sent before it."""
     done = threading.Event()
     message = {"chat_id": chat_id, "started": False, "answering": False}
-    with _updates_lock:
-        accepted = not _stopping.is_set()
-        if accepted:
-            before = _last_of_chat.get(chat_id)
-            _last_of_chat[chat_id] = done
-            _pending_messages[dedup_key] = message
-    if not accepted:                             # Telegram will send it again
-        finish_telegram_update(dedup_key, False)
-        raise RuntimeError("the bridge is stopping")
-
-    def leave() -> None:
-        done.set()
-        with _updates_lock:
-            _pending_messages.pop(dedup_key, None)
-            if _last_of_chat.get(chat_id) is done:
-                del _last_of_chat[chat_id]
 
     def run() -> None:
         try:
@@ -467,15 +451,25 @@ def start_telegram_message(dedup_key: str, request_payload: Dict[str, Any], chat
                 message["started"] = True
             WebhookHandler.process_telegram_async(dedup_key, request_payload, chat_id)
         finally:
-            leave()
+            done.set()
+            with _updates_lock:
+                _pending_messages.pop(dedup_key, None)
+                if _last_of_chat.get(chat_id) is done:
+                    del _last_of_chat[chat_id]
 
     try:
-        threading.Thread(target=run, daemon=True).start()
-    except RuntimeError:                         # no thread left: Telegram will send it again
-        leave()
         with _updates_lock:
-            if before is not None and not before.is_set():
-                _last_of_chat.setdefault(chat_id, before)     # the next one still waits for the running one
+            if _stopping.is_set():
+                raise RuntimeError("the bridge is stopping")
+            before = _last_of_chat.get(chat_id)
+            _pending_messages[dedup_key] = message       # before the start: the thread takes it out
+            try:
+                threading.Thread(target=run, daemon=True).start()
+            except RuntimeError:                         # no thread left: as if it had never come
+                del _pending_messages[dedup_key]
+                raise
+            _last_of_chat[chat_id] = done
+    except RuntimeError:                                 # Telegram will send it again
         finish_telegram_update(dedup_key, False)
         raise
 
@@ -484,16 +478,21 @@ def report_pending_messages(grace: float = 0.5, limit: float = 1.0) -> None:
     """The bridge is stopping: tell each chat about the messages that will have no answer.
 
     Telegram got its 200 for them and will not send them again. `stop_transport_gateway.sh` kills the
-    process 2 s after SIGTERM, so this ends sooner. `grace` lets the ones that just failed say it themselves.
+    process 2 s after SIGTERM, so this ends sooner. `grace` lets the running ones end by themselves.
     """
-    end = monotonic() + grace
-    while _pending_messages and monotonic() < end:
-        sleep(0.05)
     with _updates_lock:
-        _stopping.set()
-        notices = {(m["chat_id"], LOST_REPLY if m["started"] else FAILURE_REPLY)
-                   for m in _pending_messages.values() if not m["answering"]}
-        answering = any(m["answering"] for m in _pending_messages.values())
+        _stopping.set()                          # from here no message is accepted and none starts
+        notices = {(m["chat_id"], FAILURE_REPLY) for m in _pending_messages.values() if not m["started"]}
+
+    def unfinished(answering: bool) -> List[Dict[str, Any]]:
+        with _updates_lock:
+            left = [m for m in _pending_messages.values() if m["started"]]
+        return [m for m in left if m["answering"] == answering]
+
+    end = monotonic() + grace
+    while unfinished(False) and monotonic() < end:
+        sleep(0.05)
+    notices |= {(m["chat_id"], LOST_REPLY) for m in unfinished(False)}
 
     def tell(chat_id: str, text: str) -> None:
         try:
@@ -507,9 +506,7 @@ def report_pending_messages(grace: float = 0.5, limit: float = 1.0) -> None:
     end = monotonic() + limit
     for thread in threads:
         thread.join(max(0.0, end - monotonic()))
-    while answering and monotonic() < end:       # let an answer already on its way get there
-        with _updates_lock:
-            answering = any(m["answering"] for m in _pending_messages.values())
+    while unfinished(True) and monotonic() < end:        # let an answer already on its way get there
         sleep(0.05)
 
 

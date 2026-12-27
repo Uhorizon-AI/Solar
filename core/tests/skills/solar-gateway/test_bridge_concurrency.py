@@ -431,21 +431,25 @@ def test_the_webhook_keeps_the_order_of_a_chat(monkeypatch, tmp_path):
 
 def test_a_failed_start_does_not_let_the_next_one_overtake_the_running_one(telegram, monkeypatch):
     bridge, _ = telegram
-    first_may_end, seen, start = threading.Event(), [], threading.Thread.start
+    first_runs, first_may_end, seen = threading.Event(), threading.Event(), []
+
+    def hold():
+        first_runs.set()
+        first_may_end.wait(LONG)
 
     async def solar(payload):
         if payload["request_id"] == "one":
-            await asyncio.to_thread(first_may_end.wait, LONG)
+            await asyncio.to_thread(hold)
         seen.append(payload["request_id"])
         return _ok(payload)
 
     monkeypatch.setattr(bridge, "request_solar", solar)
     bridge.start_telegram_message("k1", _request("one"), "456")
+    assert first_runs.wait(LONG)                 # it needs no more threads
     with monkeypatch.context() as full:
         full.setattr(threading.Thread, "start", lambda _self: (_ for _ in ()).throw(RuntimeError("no thread")))
         with pytest.raises(RuntimeError):
             bridge.start_telegram_message("k2", _request("two"), "456")
-    assert threading.Thread.start is start
     bridge.start_telegram_message("k3", _request("three"), "456")
     time.sleep(0.2)
     assert seen == []
@@ -483,6 +487,25 @@ def test_a_stop_adds_no_notice_to_an_answer_on_its_way_and_starts_nothing(telegr
     assert bridge.reserve_telegram_update("k3"), "Telegram may send it to the next bridge"
 
 
+def test_a_waiting_message_does_not_start_during_the_grace_and_is_reported(telegram, monkeypatch):
+    bridge, sent = telegram
+    ran = []
+
+    async def solar(payload):
+        ran.append(payload["request_id"])
+        await asyncio.sleep(0.2)                 # it ends within the grace: the next one could start
+        return _ok(payload)
+
+    monkeypatch.setattr(bridge, "request_solar", solar)
+    bridge.start_telegram_message("k1", _request("one"), "456")
+    bridge.start_telegram_message("k2", _request("two"), "456")
+    _wait_until(lambda: ran == ["one"])
+    bridge.report_pending_messages()
+    _wait_until(lambda: not bridge._pending_messages)
+    assert ran == ["one"]
+    assert sorted(sent) == sorted([("456", "re one"), ("456", bridge.FAILURE_REPLY)])
+
+
 def test_a_stop_waits_a_moment_for_a_message_about_to_end(telegram, monkeypatch):
     bridge, sent = telegram
 
@@ -492,6 +515,7 @@ def test_a_stop_waits_a_moment_for_a_message_about_to_end(telegram, monkeypatch)
 
     monkeypatch.setattr(bridge, "request_solar", solar)
     bridge.start_telegram_message("k", _request("x"), "456")
+    _wait_until(lambda: bridge._pending_messages["k"]["started"])
     bridge.report_pending_messages()
     assert sent == [("456", "re x")]
 
