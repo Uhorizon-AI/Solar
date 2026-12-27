@@ -6,6 +6,8 @@ The format is based on Keep a Changelog.
 
 ## [Unreleased]
 
+## [0.67.3] - 2026-12-28
+
 ### Fixed
 - client (#232): `solar client upgrade` no longer deletes `sun/` or `.env` from the install folder, nor an orphan `.solar/.env`, which it reports
 - client (#232): `solar client sync` removes and replaces only what it published in `.claude`, `.cursor` and `.gemini` (names recorded in `.solar-managed`), so personal skills, agents and commands stay. A symlinked destination is reported and not touched. A `.vscode/settings.json` with comments or trailing commas is reported and left unchanged
