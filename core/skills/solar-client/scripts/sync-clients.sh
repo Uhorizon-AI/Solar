@@ -207,7 +207,8 @@ is_solar_entry() {
 prepare_target() {
   local index_file="$1" target_dir="$2" kind="$3"
   local managed="$target_dir/.solar-managed"
-  local item name index_name source record removed=0 kept=0
+  local item name index_name source record removed=0 kept=0 saved=0
+  local saved_dir=""
 
   ensure_dir "$target_dir"
   : > "$PUBLISH_INDEX"
@@ -247,10 +248,29 @@ prepare_target() {
           log_kept "$target_dir already has '$name', not published by Solar; left unchanged."
           continue
         fi
+        # Without a record, a copy that differs may be an older one of ours or the user's own.
+        if [ "$kind" = "copy" ] && [ ! -f "$managed" ] && [ ! -L "$target_dir/$name" ] \
+          && ! diff -rq "$source" "$target_dir/$name" >/dev/null 2>&1; then
+          if [ -z "$saved_dir" ]; then
+            # A folder of its own: two syncs at once never write over what the other kept.
+            ensure_dir "$(dirname "$target_dir")/.replaced-by-solar"
+            saved_dir="$(mktemp -d "$(dirname "$target_dir")/.replaced-by-solar/$(date +%Y%m%d%H%M%S).XXXXXX")/$(basename "$target_dir")"
+            mkdir "$saved_dir"
+          fi
+          if mv "$target_dir/$name" "$saved_dir/$name" 2>/dev/null; then
+            saved=$((saved + 1))
+          elif [ -e "$target_dir/$name" ]; then
+            log_kept "$target_dir/$name could not be kept aside; left unchanged."
+            continue
+          fi                                   # gone: another sync kept it first
+        fi
       fi
       printf '%s|%s\n' "$index_name" "$source" >> "$PUBLISH_INDEX"
       printf '%s\n' "$name" >> "$record"
     done < "$index_file"
+  fi
+  if [ "$saved" -gt 0 ]; then
+    log_kept "$target_dir: $saved entries differed from Solar's and were replaced; the previous ones are in $saved_dir"
   fi
   # Recorded before publishing: an interrupted sync can then repair its own entries.
   mv "$record" "$managed"
@@ -917,7 +937,7 @@ sync_antigravity_skills() {
       # catalog uses the same name.
       if [[ -e "$target_dir/$name" || -L "$target_dir/$name" ]] \
         && { [ ! -f "$managed" ] || ! grep -Fxq -- "$name" "$managed"; }; then
-        log_warn "Antigravity already has '${name}'; left unchanged and not recorded."
+        log_kept "Antigravity already has '${name}'; left unchanged and not recorded."
         continue
       fi
       rm -rf "$target_dir/$name"

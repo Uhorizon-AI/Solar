@@ -25,6 +25,7 @@ planets/
 
 # Client update snapshots (legacy path when install root = SOLAR_ROOT)
 backups/
+*.pre-upgrade.*
 
 # Local AI client runtime/config
 .claude/

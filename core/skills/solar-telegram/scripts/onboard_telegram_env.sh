@@ -28,6 +28,11 @@ if [[ ! -f "$ROOT_ENV_FILE" ]]; then
   echo "Created $ROOT_ENV_FILE"
 fi
 
+if [[ -L "$ROOT_ENV_FILE" ]]; then
+  # The file behind the link is the one to rewrite: replacing the link would split them.
+  ROOT_ENV_FILE="$(python3 -c 'import os, sys; print(os.path.realpath(sys.argv[1]))' "$ROOT_ENV_FILE")"
+fi
+
 # The token or secret leaves .env only through `migrate`, which stores it first
 # and leaves in place anything it could not store.
 SECRETS_LOADER="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../solar-paths/scripts" && pwd)/solar_secrets.sh"
@@ -65,6 +70,8 @@ if existing="$(read_key "TELEGRAM_DISABLE_PREVIEW")"; then
   disable_preview="$existing"
 fi
 
+tmp="" block_file="" new_env=""
+trap 'rm -f "$new_env" "$block_file" "$tmp"' EXIT
 tmp="$(mktemp)"
 awk '
   $0 ~ /^# TELEGRAM_BOT_TOKEN is deliberately absent/ { next }
@@ -93,7 +100,10 @@ block_file="$(mktemp)"
 
 # Built whole next to .env, then renamed over it: a failure halfway leaves .env as it was.
 new_env="$(mktemp "$ROOT_ENV_FILE.XXXXXX")"
-trap 'rm -f "$new_env" "$block_file" "$tmp"' EXIT
+cp -p "$ROOT_ENV_FILE" "$new_env"        # its permissions, also when it is read-only
+mode="$(python3 -c 'import os, sys; print(oct(os.stat(sys.argv[1]).st_mode & 0o777)[2:])' "$new_env")"
+chmod u+w "$new_env"
+: >"$new_env"
 if [[ -n "$insert_line" ]]; then
   if (( insert_line > 1 )); then
     sed -n "1,$((insert_line - 1))p" "$tmp" >>"$new_env"
@@ -109,7 +119,8 @@ else
   fi
   cat "$block_file" >>"$new_env"
 fi
-mv "$new_env" "$ROOT_ENV_FILE"
+chmod "$mode" "$new_env"
+mv -f "$new_env" "$ROOT_ENV_FILE"
 rm -f "$block_file" "$tmp"
 
 echo ""
