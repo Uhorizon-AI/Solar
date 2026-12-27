@@ -236,3 +236,114 @@ def test_a_failure_that_cannot_be_reported_does_not_escape(telegram, monkeypatch
     bridge.WebhookHandler.process_telegram_async("k", _request("x"), "456")
     assert tried == [("456", bridge.FAILURE_REPLY)]
     assert "k" not in bridge._inflight_updates and "k" not in bridge._processed_updates
+
+
+def test_technical_detail_never_reaches_the_chat(monkeypatch, tmp_path):
+    ws = _load_ws(monkeypatch, tmp_path)
+    answer = ws._parse_router_stdout("", "Traceback: /private/path", _request("x"))
+    assert (answer["reply_text"], answer["error"]) == (ws.UNFINISHED_REPLY, "Traceback: /private/path")
+
+    def router(*_args):
+        raise RuntimeError("secret detail")
+
+    monkeypatch.setattr(ws, "call_router", router)
+    socket = FakeSocket(_request("x"))
+    asyncio.run(ws.handle_connection(socket))
+    assert (socket.sent[0]["reply_text"], socket.sent[0]["error"]) == (ws.UNFINISHED_REPLY, "secret detail")
+
+
+def test_the_router_does_not_start_with_too_little_time_left(monkeypatch, tmp_path):
+    ws = _load_ws(monkeypatch, tmp_path)
+    monkeypatch.setattr(ws, "n8n_sync_timeout_sec", lambda: 90)
+    monkeypatch.setattr(ws.subprocess, "Popen", lambda *_a, **_k: pytest.fail("the router started"))
+    answer = ws.call_router(dict(_request("x"), channel="n8n"), time.monotonic() + ws.N8N_MIN_START_SEC - 1)
+    assert (answer["error_code"], answer["not_started"]) == ("n8n_sync_timeout", True)
+
+
+def test_n8n_may_repeat_a_request_that_never_started(monkeypatch, tmp_path):
+    bridge = _load_bridge(monkeypatch, secret=SECRET, tmp_path=tmp_path)
+    outcomes = [{"status": "failed", "reply_text": "late", "not_started": True},
+                {"status": "success", "reply_text": "done"}]
+
+    async def solar(_payload):
+        return outcomes.pop(0)
+
+    monkeypatch.setattr(bridge, "request_solar", solar)
+    server, base = _start_server(bridge)
+    try:
+        texts = [_http_json("POST", f"{base}/webhook/n8n", _n8n_body(), _bearer())[1]["reply_text"] for _ in range(3)]
+    finally:
+        server.shutdown()
+    assert texts == ["late", "done", "done"]
+
+
+def test_n8n_gets_a_text_when_the_state_cannot_be_read(monkeypatch, tmp_path):
+    bridge = _load_bridge(monkeypatch, secret=SECRET, tmp_path=tmp_path)
+
+    def unreadable(_rid):
+        raise OSError(5, "I/O error")
+
+    async def solar(_payload):
+        pytest.fail("it may already have a task")
+
+    monkeypatch.setattr(bridge, "find_task_for_origin_request", unreadable)
+    monkeypatch.setattr(bridge, "request_solar", solar)
+    server, base = _start_server(bridge)
+    try:
+        status, body = _http_json("POST", f"{base}/webhook/n8n", _n8n_body(), _bearer())
+    finally:
+        server.shutdown()
+    assert (status, body["status"], body["reply_text"], body["error"]) == (
+        200, "failed", bridge.FAILURE_REPLY, "state_unavailable")
+
+
+def test_a_router_failure_without_text_still_answers_the_chat(monkeypatch, tmp_path):
+    ws = _load_ws(monkeypatch, tmp_path)
+    answer = ws._parse_router_stdout('{"status": "failed", "reply_text": "", "error": "no provider"}', "", _request("x"))
+    assert (answer["reply_text"], answer["error"]) == (ws.UNFINISHED_REPLY, "no provider")
+
+
+def test_a_router_that_cannot_be_launched_did_not_start(monkeypatch, tmp_path):
+    ws = _load_ws(monkeypatch, tmp_path)
+    monkeypatch.setattr(ws, "AI_ROUTER_PYTHON", str(tmp_path / "missing-python"))
+    answer = ws.call_router(dict(_request("x"), channel="n8n"))
+    assert (answer["status"], answer["not_started"], answer["reply_text"]) == ("failed", True, ws.FAILURE_REPLY)
+
+
+class LosesTheAnswer:
+    """A connection that takes the request and then breaks."""
+
+    received = 0
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *_exc):
+        return False
+
+    async def send(self, _raw):
+        type(self).received += 1
+
+    async def recv(self):
+        raise ConnectionResetError("gone")
+
+
+def test_a_request_whose_answer_was_lost_is_not_run_again(monkeypatch, tmp_path):
+    bridge = _load_bridge(monkeypatch, secret=SECRET, tmp_path=tmp_path)
+    monkeypatch.setattr(LosesTheAnswer, "received", 0)
+    monkeypatch.setattr(bridge, "connect", lambda *_a, **_k: LosesTheAnswer())
+    server, base = _start_server(bridge)
+    try:
+        bodies = [_http_json("POST", f"{base}/webhook/n8n", _n8n_body(), _bearer())[1] for _ in range(2)]
+    finally:
+        server.shutdown()
+    assert [b["reply_text"] for b in bodies] == [bridge.LOST_REPLY] * 2
+    assert LosesTheAnswer.received == 1
+
+
+def test_telegram_is_told_that_the_answer_was_lost(telegram, monkeypatch):
+    bridge, sent = telegram
+    monkeypatch.setattr(bridge, "connect", lambda *_a, **_k: LosesTheAnswer())
+    bridge.WebhookHandler.process_telegram_async("k", _request("x"), "456")
+    assert sent == [("456", bridge.LOST_REPLY)]
+    assert not bridge.reserve_telegram_update("k"), "the same update is not run again"
