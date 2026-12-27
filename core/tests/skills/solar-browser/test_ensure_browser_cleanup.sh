@@ -5,7 +5,7 @@ set -uo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../../.." && pwd)"
 SCRIPT="$ROOT/core/skills/solar-browser/scripts/ensure_browser.sh"
-TMP="$(mktemp -d)"
+TMP="$(mktemp -d)" || exit 1
 trap 'rm -rf "$TMP"' EXIT
 mkdir -p "$TMP/ws/sun" "$TMP/ws/planets" "$TMP/ws/.solar"
 echo '{}' >"$TMP/ws/.solar/settings.json"
@@ -19,6 +19,8 @@ S
 chmod +x "$TMP/chrome"
 export SOLAR_BROWSER_BINARY="$TMP/chrome" FAKE_PID="$TMP/fake-pid"
 export SOLAR_BROWSER_LOG_PATH="$TMP/log" SOLAR_BROWSER_START_TIMEOUT_SECS=1
+# Without the fake the script would look for the real one: stop here instead.
+[[ -x "$SOLAR_BROWSER_BINARY" ]] || { echo "FAIL the fake browser could not be created"; exit 1; }
 export PS_TABLE="$TMP/ps" KILLED="$TMP/killed"
 ps() {   # the columns the script asked for, out of: pid ppid etime command
   [[ -z "${PS_DENIED:-}" ]] || return 1
@@ -326,6 +328,7 @@ result "the user closes it from a terminal" closed
 
 # A Chrome that answers on the debug port once it is launched.
 rm -f "$FAKE_PID"
+export SOLAR_BROWSER_START_TIMEOUT_SECS=5
 curl() { [ -s "$FAKE_PID" ]; }
 export -f curl
 printf '1 0 09-00:00:00 /sbin/launchd\n' >"$PS_TABLE"

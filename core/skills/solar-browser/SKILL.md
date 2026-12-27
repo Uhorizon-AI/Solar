@@ -113,7 +113,7 @@ Operator closes Chrome manually  →  same outcome; MCP reconnects fail until --
    - `bash core/skills/solar-browser/scripts/ensure_browser.sh --start`
 4. When finished with browser MCP for that workflow, stop Chrome:
    - `bash core/skills/solar-browser/scripts/ensure_browser.sh --stop`
-   - If a controlled override is required (e.g. stale clients): `bash core/skills/solar-browser/scripts/ensure_browser.sh --stop --force`
+   - If a controlled override is required (e.g. stale clients), never to close a browser the user opened: `bash core/skills/solar-browser/scripts/ensure_browser.sh --stop --force`
 5. Optional — trim / verify without launching (exits 1 if Chrome is down):
    - `bash core/skills/solar-browser/scripts/ensure_browser.sh`
 6. Optional — drift check for host MCP configs:
