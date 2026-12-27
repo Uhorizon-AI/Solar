@@ -5965,18 +5965,22 @@ class Session(_ContinuationMixin):
             (mandate, stream))]
 
     def delegation_events(self, mandate: str, stream: str = "events") -> list[dict]:
-        return [json.loads(r[0]) for r in self.conn.execute(
+        return self._delegation_events(self.conn, mandate, stream)
+
+    @staticmethod
+    def _delegation_events(conn, mandate: str, stream: str) -> list[dict]:
+        events = [json.loads(r[0]) for r in conn.execute(
             "SELECT row FROM delegation_events WHERE mandate = ? AND stream = ? ORDER BY seq",
             (mandate, stream))]
+        if not all(isinstance(e, dict) for e in events):
+            raise ValueError(f"damaged event of {mandate}: not an object")
+        return events
 
     def delegation_decide_append(self, mandate: str, stream: str, decide, apply=None):
         """One transaction: `decide(events)` returns a row to append, or a list of errors.
         `apply()` runs once the row is in and before the commit: if it raises, no row stays."""
         with _transaction(self.conn) as conn:
-            events = [json.loads(r[0]) for r in conn.execute(
-                "SELECT row FROM delegation_events WHERE mandate = ? AND stream = ? ORDER BY seq",
-                (mandate, stream))]
-            outcome = decide(events)
+            outcome = decide(self._delegation_events(conn, mandate, stream))
             if isinstance(outcome, list):
                 return outcome
             line = json.dumps(outcome, ensure_ascii=False)

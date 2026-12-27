@@ -531,6 +531,67 @@ class TestRuntimeLimits(DelegationCtlTestCase):
         self.assertIn("mode: revoked", seen[0])
         self.assertIn("mode: revoked", mandate.read_text(encoding="utf-8"))
 
+    def test_a_revocation_between_the_check_and_the_write_of_an_activation_wins(self):
+        from unittest import mock
+        import mandates
+        real, mandate = mandates.stop_order_errors, self.del_dir / "fixture-shadow.yaml"
+        calls = []
+
+        def then_revoke(events):               # the last check of `activate`, inside the transaction
+            calls.append(1)
+            if len(calls) == 2:
+                text = mandates.set_field(mandate.read_text(encoding="utf-8"), "mode", "revoked")
+                mandates.write_mandate(mandate, mandates.set_field(text, "revoked_at", mandates.utc_now()))
+            return real(events)
+
+        self.assertEqual(self.cli("shadow-log", "fixture-shadow", "--action", "dry-run").returncode, 0)
+        with mock.patch.object(mandates, "stop_order_errors", then_revoke):
+            self.assertEqual(mandates.cmd_activate(SimpleNamespace(name="fixture-shadow", i_approve=True)), 2)
+        self.assertEqual(len(calls), 2)
+        self.assertIn("mode: revoked", mandate.read_text(encoding="utf-8"))
+        self.assertEqual([e["event"] for e in mandates.runtime_events("fixture-shadow")], [])
+
+    def test_the_file_lock_makes_the_other_one_wait_and_leaves_nothing(self):
+        import threading
+        import mandates
+        before, entered = sorted(self.del_dir.iterdir()), threading.Event()
+
+        def other():
+            with mandates.mandate_files_lock():
+                entered.set()
+
+        with mandates.mandate_files_lock():
+            thread = threading.Thread(target=other)
+            thread.start()
+            self.assertFalse(entered.wait(0.2))
+        self.assertTrue(entered.wait(5))
+        thread.join()
+        self.assertEqual(sorted(self.del_dir.iterdir()), before)
+
+    @unittest.skipIf(os.geteuid() == 0, "root writes anywhere")
+    def test_a_revocation_that_cannot_be_written_says_so(self):
+        self.del_dir.chmod(0o500)
+        self.addCleanup(self.del_dir.chmod, 0o700)
+        proc = self.cli("revoke", "fixture-shadow")
+        self.assertEqual(proc.returncode, 1)
+        self.assertIn("NOT revoked", proc.stderr)
+        self.assertNotIn("Traceback", proc.stderr)
+
+    def test_an_event_that_is_not_an_object_stops_the_mandate(self):
+        import sqlite3
+        import solar_state
+        self.write_events("fixture-active", {"ts": "2026-01-01T00:00:00Z", "event": "note"})
+        with solar_state.session() as store:
+            path = store.conn.execute("PRAGMA database_list").fetchone()[2]
+        with sqlite3.connect(path) as conn:
+            conn.execute("UPDATE delegation_events SET row = '[]'")
+        conn.close()
+        for command in (("check", "fixture-active", "--action", "run"), ("status",),
+                        ("record-usage", "fixture-active", "--action", "run", "--items", "1")):
+            proc = self.cli(*command)
+            self.assertNotIn("Traceback", proc.stderr, command)
+            self.assertIn("runtime state unavailable", proc.stdout + proc.stderr, command)
+
     def test_a_mandate_is_replaced_in_one_step(self):
         """A reader sees the old or the new text, never an empty file; link and mode stay."""
         from unittest import mock

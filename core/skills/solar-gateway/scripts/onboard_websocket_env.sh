@@ -199,9 +199,8 @@ if cmp -s "$WORK_ENV_FILE" "$ROOT_ENV_FILE"; then
   echo "OK: solar-gateway block already up to date in .env."
 else
   tmp="$(mktemp "$ROOT_ENV_FILE.XXXXXX")"
-  cp -p "$ROOT_ENV_FILE" "$tmp"          # its permissions, also when it is read-only
-  mode="$(python3 -c 'import os, sys; print(oct(os.stat(sys.argv[1]).st_mode & 0o777)[2:])' "$tmp")"
-  chmod u+w "$tmp"
+  # Its permissions, also when it is read-only. Not `cp -p`: a locked .env (macOS) would leave a locked copy.
+  mode="$(python3 -c 'import os, sys; print(oct(os.stat(sys.argv[1]).st_mode & 0o777)[2:])' "$ROOT_ENV_FILE")"
   cat "$WORK_ENV_FILE" >"$tmp"
   chmod "$mode" "$tmp"
   mv -f "$tmp" "$ROOT_ENV_FILE"

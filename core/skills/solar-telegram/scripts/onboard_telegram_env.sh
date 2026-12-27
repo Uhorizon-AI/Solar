@@ -100,9 +100,8 @@ block_file="$(mktemp)"
 
 # Built whole next to .env, then renamed over it: a failure halfway leaves .env as it was.
 new_env="$(mktemp "$ROOT_ENV_FILE.XXXXXX")"
-cp -p "$ROOT_ENV_FILE" "$new_env"        # its permissions, also when it is read-only
-mode="$(python3 -c 'import os, sys; print(oct(os.stat(sys.argv[1]).st_mode & 0o777)[2:])' "$new_env")"
-chmod u+w "$new_env"
+# Its permissions, also when it is read-only. Not `cp -p`: a locked .env (macOS) would leave a locked copy.
+mode="$(python3 -c 'import os, sys; print(oct(os.stat(sys.argv[1]).st_mode & 0o777)[2:])' "$ROOT_ENV_FILE")"
 : >"$new_env"
 if [[ -n "$insert_line" ]]; then
   if (( insert_line > 1 )); then

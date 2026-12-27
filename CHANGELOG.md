@@ -22,6 +22,8 @@ The format is based on Keep a Changelog.
 - browser (#244): `ensure_browser.sh --stop` counts sessions, not processes: it stops when the only one open is the caller's, and refuses for any other. If the processes cannot be listed it says so and keeps the browser
 - browser (#244): `ensure_browser.sh --stop` run by an agent closes only a browser that an agent opened; the one the user opened stays open. From a terminal, or with `--force`, it closes either
 - gateway (#246): technical error text no longer reaches the chat, n8n gets an answer it can send when the state cannot be read, a request that never started may be sent again, and one whose answer was lost is not run twice
+- mandates (#243): an `activate` running at the same time can no longer write over a `revoke`. A `revoke` that cannot write the mandate says `NOT revoked`, and a damaged event refuses the mandate instead of ending in a traceback
+- gateway, telegram (#238): onboarding with a locked `.env` (macOS) no longer leaves a locked copy of it
 
 ## [0.67.2] - 2026-12-25
 

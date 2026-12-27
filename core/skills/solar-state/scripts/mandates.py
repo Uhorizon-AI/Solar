@@ -8,7 +8,9 @@ revoke update mode through these functions.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import errno
+import fcntl
 import json
 import os
 import re
@@ -549,22 +551,41 @@ def write_mandate(path: Path, text: str) -> None:
         shutil.copymode(path, tmp)
         os.replace(tmp, path)
     except BaseException:
-        os.unlink(tmp)
+        with contextlib.suppress(OSError):     # the first error is the one to report
+            os.unlink(tmp)
         raise
+
+
+@contextlib.contextmanager
+def mandate_files_lock():
+    """Held for the instant a mandate is read, changed and written. It does not use the state, so
+    `revoke` never waits for it, and it is the folder itself: nothing is left in it."""
+    fd = os.open(mandate_dir(), os.O_RDONLY)
+    try:
+        with contextlib.suppress(OSError):     # a file system without locks: as good as before
+            fcntl.flock(fd, fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(fd)
 
 
 def cmd_revoke(args: argparse.Namespace) -> int:
     path = find_mandate(args.name)
 
     def write_revoked() -> None:
-        text = set_field(read_text(path), "mode", "revoked")
-        write_mandate(path, set_field(text, "revoked_at", utc_now()))
+        with mandate_files_lock():
+            text = set_field(read_text(path), "mode", "revoked")
+            write_mandate(path, set_field(text, "revoked_at", utc_now()))
 
     def decide(_events: list[dict[str, Any]]):
         write_revoked()                        # inside the transaction: `activate` cannot write over it
         return {"ts": utc_now(), "event": "revoked", "name": args.name}
 
-    write_revoked()                            # at once: revoking never waits for the state
+    try:
+        write_revoked()                        # at once: revoking never waits for the state
+    except OSError as exc:
+        print(f"NOT revoked, the mandate could not be written: {exc}", file=sys.stderr)
+        return 1
     try:
         with solar_state.session() as store:
             store.delegation_decide_append(path.stem, "events", decide)
@@ -642,25 +663,30 @@ def cmd_activate(args: argparse.Namespace) -> int:
         print(json.dumps({"ok": False, "errors": errors}, ensure_ascii=False), file=sys.stderr)
         return 2
 
-    active = ""
+    def changed(text: str) -> list[str]:
+        if get_field(text, "mode") in {"shadow", "paused"} and not get_field(text, "revoked_at"):
+            return []
+        return [f"the mandate changed while activating (mode={get_field(text, 'mode')})"]
+
+    def write_active() -> None:
+        with mandate_files_lock():             # `revoke` writes without waiting for the state: look again
+            text = read_text(path)
+            if changed(text):
+                raise ValueError(changed(text)[0])
+            write_mandate(path, set_field(set_field(text, "mode", "active"), "activated_at", utc_now()))
 
     def decide(events: list[dict[str, Any]]):
         # Again inside the transaction, where the file is written too: a stop or a revocation may
         # have arrived since the validation, and the next one waits for this to end.
-        nonlocal active
-        text = read_text(path)
-        if get_field(text, "mode") not in {"shadow", "paused"} or get_field(text, "revoked_at"):
-            return [f"the mandate changed while activating (mode={get_field(text, 'mode')})"]
-        refused = stop_order_errors(events)
+        refused = changed(read_text(path)) or stop_order_errors(events)
         if refused:
             return refused
-        active = set_field(set_field(text, "mode", "active"), "activated_at", utc_now())
         return {"ts": utc_now(), "event": "activated", "name": args.name}
 
     try:
         with solar_state.session() as store:   # the file goes last: if either fails, neither stays
             outcome = store.delegation_decide_append(
-                path.stem, "events", decide, apply=lambda: write_mandate(path, active))
+                path.stem, "events", decide, apply=write_active)
     except STATE_ERRORS as exc:
         outcome = [f"the activation could not be recorded or written, check the mandate: {exc}"]
     if isinstance(outcome, list):
