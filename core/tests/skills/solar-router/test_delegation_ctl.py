@@ -551,22 +551,54 @@ class TestRuntimeLimits(DelegationCtlTestCase):
         self.assertIn("mode: revoked", mandate.read_text(encoding="utf-8"))
         self.assertEqual([e["event"] for e in mandates.runtime_events("fixture-shadow")], [])
 
-    def test_the_file_lock_makes_the_other_one_wait_and_leaves_nothing(self):
+    def test_activate_and_revoke_write_only_with_the_file_lock(self):
         import threading
         import mandates
-        before, entered = sorted(self.del_dir.iterdir()), threading.Event()
+        mandate = self.del_dir / "fixture-shadow.yaml"
+        self.assertEqual(self.cli("shadow-log", "fixture-shadow", "--action", "dry-run").returncode, 0)
+        files = sorted(self.del_dir.iterdir())
+        for mode, command, args in (("active", mandates.cmd_activate, dict(i_approve=True)),
+                                    ("revoked", mandates.cmd_revoke, {})):
+            before = mandate.read_text(encoding="utf-8")
+            thread = threading.Thread(target=command, args=(SimpleNamespace(name="fixture-shadow", **args),))
+            with mandates.mandate_files_lock(required=True):
+                thread.start()
+                thread.join(0.7)
+                self.assertTrue(thread.is_alive(), mode)
+                self.assertEqual(mandate.read_text(encoding="utf-8"), before)
+            thread.join(10)
+            self.assertIn(f"mode: {mode}", mandate.read_text(encoding="utf-8"))
+        self.assertEqual(sorted(self.del_dir.iterdir()), files, "the lock leaves nothing behind")
 
-        def other():
-            with mandates.mandate_files_lock():
-                entered.set()
+    def test_without_locks_only_a_revocation_goes_on(self):
+        from unittest import mock
+        import mandates
+        no_locks = SimpleNamespace(LOCK_EX=2, flock=mock.Mock(side_effect=OSError(45, "not supported")))
+        with mock.patch.object(mandates, "fcntl", no_locks):      # only here: the state has its own lock
+            err, events = self.activate_with()
+            self.assertIn("not supported", err)
+            self.assertEqual(events, [])
+            self.assertEqual(mandates.cmd_revoke(SimpleNamespace(name="fixture-shadow")), 0)
+        self.assertIn("mode: revoked", (self.del_dir / "fixture-shadow.yaml").read_text(encoding="utf-8"))
 
-        with mandates.mandate_files_lock():
-            thread = threading.Thread(target=other)
-            thread.start()
-            self.assertFalse(entered.wait(0.2))
-        self.assertTrue(entered.wait(5))
-        thread.join()
-        self.assertEqual(sorted(self.del_dir.iterdir()), before)
+    def test_a_second_write_that_fails_does_not_hide_the_revocation(self):
+        import contextlib
+        import io
+        from unittest import mock
+        import mandates
+        import solar_state
+        err, folder = io.StringIO(), self.del_dir
+
+        def busy(*_args, **_kwargs):
+            mandates.write_mandate = mock.Mock(side_effect=OSError(28, "no space"))
+            raise solar_state.StateBusy("locked")
+
+        with mock.patch.object(mandates, "write_mandate", mandates.write_mandate), \
+                mock.patch.object(solar_state.Session, "delegation_decide_append", busy), \
+                contextlib.redirect_stderr(err):
+            self.assertEqual(mandates.cmd_revoke(SimpleNamespace(name="fixture-shadow")), 0)
+        self.assertIn("check that it still is", err.getvalue())
+        self.assertIn("mode: revoked", (folder / "fixture-shadow.yaml").read_text(encoding="utf-8"))
 
     @unittest.skipIf(os.geteuid() == 0, "root writes anywhere")
     def test_a_revocation_that_cannot_be_written_says_so(self):

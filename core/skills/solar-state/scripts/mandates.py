@@ -557,13 +557,17 @@ def write_mandate(path: Path, text: str) -> None:
 
 
 @contextlib.contextmanager
-def mandate_files_lock():
+def mandate_files_lock(*, required: bool):
     """Held for the instant a mandate is read, changed and written. It does not use the state, so
-    `revoke` never waits for it, and it is the folder itself: nothing is left in it."""
+    `revoke` never waits for it, and it is the folder itself: nothing is left in it.
+    Where the file system has no locks, `activate` refuses (`required`) and `revoke` goes on."""
     fd = os.open(mandate_dir(), os.O_RDONLY)
     try:
-        with contextlib.suppress(OSError):     # a file system without locks: as good as before
+        try:
             fcntl.flock(fd, fcntl.LOCK_EX)
+        except OSError:
+            if required:
+                raise
         yield
     finally:
         os.close(fd)
@@ -573,7 +577,7 @@ def cmd_revoke(args: argparse.Namespace) -> int:
     path = find_mandate(args.name)
 
     def write_revoked() -> None:
-        with mandate_files_lock():
+        with mandate_files_lock(required=False):
             text = set_field(read_text(path), "mode", "revoked")
             write_mandate(path, set_field(text, "revoked_at", utc_now()))
 
@@ -590,7 +594,10 @@ def cmd_revoke(args: argparse.Namespace) -> int:
         with solar_state.session() as store:
             store.delegation_decide_append(path.stem, "events", decide)
     except STATE_ERRORS as exc:
-        write_revoked()                        # again, in case an `activate` ended meanwhile
+        try:
+            write_revoked()                    # again, in case an `activate` ended meanwhile
+        except OSError as again:
+            print(f"warning: the mandate was revoked, check that it still is: {again}", file=sys.stderr)
         print(f"warning: the mandate is revoked, but the event was not recorded: {exc}", file=sys.stderr)
     print(f"revoked {path}")
     return 0
@@ -669,7 +676,7 @@ def cmd_activate(args: argparse.Namespace) -> int:
         return [f"the mandate changed while activating (mode={get_field(text, 'mode')})"]
 
     def write_active() -> None:
-        with mandate_files_lock():             # `revoke` writes without waiting for the state: look again
+        with mandate_files_lock(required=True):  # `revoke` writes without waiting for the state: look again
             text = read_text(path)
             if changed(text):
                 raise ValueError(changed(text)[0])
