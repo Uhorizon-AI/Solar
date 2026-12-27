@@ -32,7 +32,7 @@
   1. `bash ../../core/skills/solar-browser/scripts/ensure_browser.sh --start`
   2. Reuse during the workflow.
   3. `bash ../../core/skills/solar-browser/scripts/ensure_browser.sh --stop` at natural completion.
-- Safe stop semantics: block shutdown only when **other** MCP clients are active; use `--stop --force` only with explicit operational certainty.
+- Safe stop semantics: block shutdown only when **other** MCP clients are active; use `--stop --force` only with explicit operational certainty, never to close a browser the user opened.
 - Never ask the user to keep Chrome/debugging on 24/7.
 - Domain skills should keep browser prerequisites minimal and inherit lifecycle policy from this file + `../../AGENTS.md`.
 
