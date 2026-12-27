@@ -104,6 +104,20 @@ def test_live_mandate_lets_the_action_through(solar_env):
     assert verdict.code == "mandate_ok"
 
 
+def test_a_live_mandate_is_refused_when_the_state_cannot_be_read(solar_env, monkeypatch):
+    solar_env.write_mandate("fixture-mandate", actions=("status",))
+    reg = registry({"fixture-skill": dict(actions=["status"], mandate="fixture-mandate", command=["true"])})
+
+    def unreadable(*args, **kwargs):
+        raise OSError(5, "I/O error")
+
+    monkeypatch.setattr(mcp_gate.mandates.solar_state, "session", unreadable)
+    verdict = mcp_gate.preflight(
+        "action.run", {"skill": "fixture-skill", "action": "status", "mandate": "fixture-mandate"}, reg)
+    assert (verdict.allowed, verdict.code) == (False, "mandate_denied")
+    assert "state unavailable" in verdict.reason
+
+
 def test_a_caller_cannot_swap_the_registered_mandate(solar_env):
     """A live mandate for another purpose must not unlock this skill."""
     solar_env.write_mandate("fixture-mandate", actions=("status",))
