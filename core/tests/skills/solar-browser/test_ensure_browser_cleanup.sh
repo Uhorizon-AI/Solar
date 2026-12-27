@@ -5,12 +5,22 @@ set -uo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../../.." && pwd)"
 SCRIPT="$ROOT/core/skills/solar-browser/scripts/ensure_browser.sh"
-TMP="$(mktemp -d)"
+TMP="$(mktemp -d)" || exit 1
 trap 'rm -rf "$TMP"' EXIT
 mkdir -p "$TMP/ws/sun" "$TMP/ws/planets" "$TMP/ws/.solar"
 echo '{}' >"$TMP/ws/.solar/settings.json"
 
 cd "$TMP/ws"
+# Set before anything runs: no case may ever launch the real browser of this machine.
+cat >"$TMP/chrome" <<'S'
+#!/bin/sh
+echo $$ >"$FAKE_PID"
+S
+chmod +x "$TMP/chrome"
+export SOLAR_BROWSER_BINARY="$TMP/chrome" FAKE_PID="$TMP/fake-pid"
+export SOLAR_BROWSER_LOG_PATH="$TMP/log" SOLAR_BROWSER_START_TIMEOUT_SECS=1
+# Without the fake the script would look for the real one: stop here instead.
+[[ -x "$SOLAR_BROWSER_BINARY" ]] || { echo "FAIL the fake browser could not be created"; exit 1; }
 export PS_TABLE="$TMP/ps" KILLED="$TMP/killed"
 ps() {   # the columns the script asked for, out of: pid ppid etime command
   [[ -z "${PS_DENIED:-}" ]] || return 1
@@ -174,12 +184,17 @@ T
 grep -q "ps failed" "$TMP/out" && PASS=$((PASS + 1)) || { FAIL=$((FAIL + 1)); echo "FAIL it does not say why"; }
 unset PS_DENIED
 
+# The Chrome of these cases was opened by an agent, unless the case says otherwise.
+export SOLAR_BROWSER_PROFILE_DIR="$TMP/profile"
+MARK="$SOLAR_BROWSER_PROFILE_DIR/.solar-opened-by-agent"
+mkdir -p "$SOLAR_BROWSER_PROFILE_DIR"
+echo 900 >"$MARK"
 STOP_ARGS=(--stop)
 stop() {   # name, expected exit code, process table on stdin (SELF is the pid of the script)
   cat >"$PS_TABLE"
-  echo "900 1 02:00:00 chrome --remote-debugging-port=9222 --user-data-dir=/tmp/com.solar.browser-profile" >>"$PS_TABLE"
+  echo "900 1 02:00:00 chrome --remote-debugging-port=9222 --user-data-dir=$SOLAR_BROWSER_PROFILE_DIR" >>"$PS_TABLE"
   : >"$KILLED"
-  env -u SOLAR_ROOT -u SOLAR_BROWSER_DEBUG_PORT -u SOLAR_BROWSER_PROFILE_DIR \
+  env -u SOLAR_ROOT -u SOLAR_BROWSER_DEBUG_PORT \
     SOLAR_WORKSPACE="$TMP/ws" SOLAR_BROWSER_SKIP_DOTENV=1 \
     bash "$SCRIPT" "${STOP_ARGS[@]}" >"$TMP/out" 2>&1
   local code=$? closed=1
@@ -251,6 +266,102 @@ stop "the browser is kept when nobody can tell who uses it" 1 <<<""
 STOP_ARGS=(--stop --force)
 stop "a forced stop that cannot find the browser does not say it stopped it" 1 <<<""
 unset PS_DENIED
+
+result() {   # name, then a command that must succeed
+  if "${@:2}"; then PASS=$((PASS + 1)); echo "ok   $1"; else FAIL=$((FAIL + 1)); echo "FAIL $1"; sed 's/^/     /' "$TMP/out"; fi
+}
+run() {   # the script as an agent runs it
+  : >"$KILLED"
+  env -u SOLAR_ROOT -u SOLAR_BROWSER_DEBUG_PORT SOLAR_WORKSPACE="$TMP/ws" SOLAR_BROWSER_SKIP_DOTENV=1 \
+    bash "$SCRIPT" "$@" </dev/null >"$TMP/out" 2>&1
+}
+run_person() {   # and as a person does, in a terminal
+  : >"$KILLED"
+  env -u SOLAR_ROOT -u SOLAR_BROWSER_DEBUG_PORT SOLAR_WORKSPACE="$TMP/ws" SOLAR_BROWSER_SKIP_DOTENV=1 \
+    python3 -c 'import os, pty, sys; sys.exit(os.waitstatus_to_exitcode(pty.spawn(sys.argv[1:])))' \
+    bash "$SCRIPT" "$@" </dev/null >"$TMP/out" 2>&1
+}
+closed() { grep -qx 900 "$KILLED"; }
+stays() { ! closed; }
+chrome="900 1 02:00:00 chrome --remote-debugging-port=9222 --user-data-dir=$SOLAR_BROWSER_PROFILE_DIR"
+printf '1 0 09-00:00:00 /sbin/launchd\n%s\n' "$chrome" >"$PS_TABLE"
+
+rm "$MARK"
+run --stop; code=$?
+result "an agent does not close the browser the user opened" stays
+result "and it is not an error" test "$code" = 0
+echo 899 >"$MARK"
+run --stop
+result "nor when the mark is of a browser that is gone" stays
+printf '900\nother\n' >"$MARK"
+run --stop
+result "nor when the mark is damaged" stays
+rm "$MARK"
+run --start; code=$?
+result "an agent does not replace the user's browser when it does not answer" stays
+result "and says so" test "$code" = 1
+echo 900 >"$MARK"
+(   # the agent's browser closes and the user opens another between two looks at the processes
+  export LOOKS="$TMP/looks"; : >"$LOOKS"
+  eval "listed_$(declare -f ps)"
+  ps() {
+    if [[ "$*" == "-axo pid=,command=" ]]; then
+      echo x >>"$LOOKS"
+      if [[ "$(wc -l <"$LOOKS")" -gt 1 ]]; then listed_ps "$@" | sed 's/^900 /901 /'; return; fi
+    fi
+    listed_ps "$@"
+  }
+  export -f ps listed_ps
+  run --stop
+  : >"$LOOKS"
+  cp "$KILLED" "$TMP/killed-stop"
+  run --start
+)
+result "nor one that appears during an agent's --start" test ! -s "$KILLED"
+cp "$TMP/killed-stop" "$KILLED"
+result "nor one the user opens while the agent's is being closed" test ! -s "$KILLED"
+rm "$MARK"
+run --stop --force
+result "--force closes it" closed
+run_person --stop
+result "the user closes it from a terminal" closed
+
+# A Chrome that answers on the debug port once it is launched.
+rm -f "$FAKE_PID"
+export SOLAR_BROWSER_START_TIMEOUT_SECS=5
+curl() { [ -s "$FAKE_PID" ]; }
+export -f curl
+printf '1 0 09-00:00:00 /sbin/launchd\n' >"$PS_TABLE"
+rm -f "$MARK"
+run --start
+result "a browser opened by an agent is marked with its pid" cmp -s "$MARK" "$FAKE_PID"
+run_person --start
+result "the user takes it over with --start" test ! -e "$MARK"
+run --start
+result "an agent does not take over the user's" test ! -e "$MARK"
+rm "$FAKE_PID" "$MARK" 2>/dev/null
+run --start
+run --start
+result "a second --start of an agent keeps the mark" cmp -s "$MARK" "$FAKE_PID"
+for opened in "" yes; do                   # the agent's is still open, or a new one is opened
+[[ -z "$opened" ]] || rm "$FAKE_PID"
+echo 1 >"$MARK"
+python3 - "$SCRIPT" "$TMP" <<'P'
+import os, pty, subprocess, sys
+env = {**os.environ, "SOLAR_WORKSPACE": sys.argv[2] + "/ws", "SOLAR_BROWSER_SKIP_DOTENV": "1"}
+env.pop("SOLAR_ROOT", None)
+_, terminal = pty.openpty()
+subprocess.run(["bash", sys.argv[1], "--start"], stdin=terminal, stdout=subprocess.DEVNULL, env=env)
+P
+result "a user's --start with its output redirected leaves none${opened:+, new browser}" test ! -e "$MARK"
+done
+rm "$FAKE_PID"; echo 1 >"$MARK"
+run_person --start
+result "a browser opened by the user has no mark" test ! -e "$MARK"
+unset -f curl
+unset SOLAR_BROWSER_PROFILE_DIR
+curl() { return 1; }
+export -f curl
 
 utf8="$(locale -a 2>/dev/null | grep -iE '^(en_US|C)\.utf-?8$' | head -1)"
 export LC_ALL="${utf8:-C}"

@@ -18,6 +18,8 @@ bash core/skills/solar-browser/scripts/ensure_browser.sh --start
 bash core/skills/solar-browser/scripts/ensure_browser.sh --stop
 ```
 
+   It closes only a browser that an agent opened with `--start`. The one the user opened stays open, and the command still succeeds: never use `--force` to close it.
+
 4. Never ask the user to keep Chrome/debugging running 24/7.
 5. `--stop` should block only when **other** MCP clients are active (safe default assumes your current session). If blocked, do not force-close by default; use `--stop --force` only when you are sure no other active workflow should keep the shared runtime.
 
