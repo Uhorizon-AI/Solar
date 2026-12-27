@@ -491,10 +491,18 @@ class TestRuntimeLimits(DelegationCtlTestCase):
 
     def test_an_activation_that_cannot_be_written_says_so(self):
         from unittest import mock
-        with mock.patch.object(Path, "write_text", side_effect=PermissionError(13, "denied")):
+        import mandates
+        mandate = self.del_dir / "fixture-shadow.yaml"
+        with mock.patch.object(mandates.os, "replace", side_effect=OSError(28, "no space")):
             err, events = self.activate_with()
         self.assertIn("could not be recorded or written", err)
         self.assertEqual(events, [])
+        mandate.chmod(0o400)                   # really read-only, not simulated
+        err, events = self.activate_with()
+        self.assertIn("read-only", err)
+        self.assertEqual(events, [])
+        self.assertIn("mode: shadow", mandate.read_text(encoding="utf-8"))
+        self.assertEqual(list(self.del_dir.glob(".*.tmp")), [])
 
     def test_an_activation_whose_event_fails_does_not_touch_the_file(self):
         from unittest import mock
